@@ -311,3 +311,12 @@ export function ensureSelfHostedAccount(): { accountId: number; hostId: number }
   }
   return { accountId, hostId };
 }
+
+/** Self-hosted: the implicit account is "unclaimed" until someone sets its email and password in the UI. */
+export function accountClaimed(id: number): boolean {
+  const r = db.prepare("SELECT password_hash FROM accounts WHERE id = ?").get(id) as any;
+  return Boolean(r?.password_hash);
+}
+export function claimAccount(id: number, email: string, passwordHash: string, name?: string) {
+  db.prepare("UPDATE accounts SET email = ?, password_hash = ?, name = COALESCE(?, name) WHERE id = ?").run(email.toLowerCase(), passwordHash, name ?? null, id);
+}

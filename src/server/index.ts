@@ -4,7 +4,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
-import { ensureSelfHostedAccount, markInterruptedRuns } from "./db.js";
+import { accountClaimed, ensureSelfHostedAccount, markInterruptedRuns } from "./db.js";
 import { registerRoutes } from "./routes.js";
 import { scan, scheduleScans } from "./scanner.js";
 import { log } from "./log.js";
@@ -39,7 +39,8 @@ async function main() {
 
   await app.listen({ port: config.port, host: config.host });
   log.info(`PatchPilot (${config.mode}) listening on http://${config.host}:${config.port}`);
-  if (config.mode === "selfhosted" && !config.password) log.warn("PATCHPILOT_PASSWORD is not set: anyone who can reach this port controls your Docker host.");
+  if (config.mode === "selfhosted" && !accountClaimed(ensureSelfHostedAccount().accountId))
+    log.warn("First run: open PatchPilot in your browser to create the admin account. Until then, anyone who can reach this port can claim it.");
   scheduleScans();
   if (config.mode === "selfhosted") scan(ensureSelfHostedAccount().hostId).catch(() => {});
 }

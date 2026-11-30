@@ -1,6 +1,7 @@
-# PatchPilot — copy .env.example to .env, set PATCHPILOT_SECRET and PATCHPILOT_PASSWORD, then:
+# PatchPilot, self-hosted. Set PATCHPILOT_STACKS_DIR (in .env or the shell) to the folder that holds
+# your compose projects, then:
 #   docker compose up -d        (or docker-compose up -d)
-# and open http://localhost:8787
+# open http://localhost:8787, create the admin account, and paste your Gemini key in Settings.
 services:
   patchpilot:
     build: .
@@ -12,8 +13,7 @@ services:
       # PatchPilot controls your Docker host.
       - "127.0.0.1:${PATCHPILOT_PORT:-8787}:8787"
     environment:
-      PATCHPILOT_SECRET: ${PATCHPILOT_SECRET:?Set PATCHPILOT_SECRET in .env (openssl rand -hex 32)}
-      PATCHPILOT_PASSWORD: ${PATCHPILOT_PASSWORD:-}
+      PATCHPILOT_SECRET: ${PATCHPILOT_SECRET:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       PATCHPILOT_EXCLUDE: ${PATCHPILOT_EXCLUDE:-}

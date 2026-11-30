@@ -86,7 +86,7 @@ function Shell({ children }: { children: ReactNode }) {
           <a href="/docs/" className="flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-muted hover:text-fg max-md:hidden">Docs ↗</a>
           {me.authRequired && (
             <button onClick={() => api.logout().then(() => location.reload())} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-muted hover:text-fg">
-              <LogOut className="size-4" /> <span className="max-md:hidden truncate">{me.account?.email && me.mode === "managed" ? me.account.email : "Sign out"}</span>
+              <LogOut className="size-4" /> <span className="max-md:hidden truncate">{me.account?.email ?? "Sign out"}</span>
             </button>
           )}
         </div>
@@ -98,7 +98,9 @@ function Shell({ children }: { children: ReactNode }) {
 
 function Login({ me, onDone }: { me: MeResponse; onDone: () => void }) {
   const managed = me.mode === "managed";
-  const [mode, setMode] = useState<"login" | "signup">(managed && me.signupOpen && new URLSearchParams(location.search).has("signup") ? "signup" : "login");
+  // Self-hosted first run: the only option is creating the admin account.
+  const firstRun = !managed && me.signupOpen;
+  const [mode, setMode] = useState<"login" | "signup">(firstRun || (me.signupOpen && new URLSearchParams(location.search).has("signup")) ? "signup" : "login");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [pw, setPw] = useState("");
@@ -114,7 +116,7 @@ function Login({ me, onDone }: { me: MeResponse; onDone: () => void }) {
           setErr("");
           try {
             if (mode === "signup") await api.signup(email, pw, name || undefined);
-            else await api.login(pw, managed ? email : undefined);
+            else await api.login(pw, email);
             onDone();
           } catch (x) {
             setErr((x as Error).message);
@@ -125,14 +127,16 @@ function Login({ me, onDone }: { me: MeResponse; onDone: () => void }) {
       >
         <a href="/"><Logo /></a>
         <p className="text-sm text-muted">
-          {managed ? (mode === "signup" ? "Create your PatchPilot account. You'll bring your own Gemini key." : "Sign in to PatchPilot.") : "Enter the password set in PATCHPILOT_PASSWORD."}
+          {firstRun
+            ? "Welcome! Create the admin account for this PatchPilot. You'll add your Gemini key in Settings next."
+            : mode === "signup" ? "Create your PatchPilot account. You'll bring your own Gemini key." : "Sign in to PatchPilot."}
         </p>
-        {managed && mode === "signup" && <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (optional)" autoComplete="name" />}
-        {managed && <input autoFocus type="email" required className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" autoComplete="email" />}
-        <input autoFocus={!managed} type="password" required minLength={mode === "signup" ? 10 : undefined} className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)}
+        {mode === "signup" && <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (optional)" autoComplete="name" />}
+        {<input autoFocus type="email" required className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" autoComplete="email" />}
+        <input type="password" required minLength={mode === "signup" ? 10 : undefined} className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)}
           placeholder={mode === "signup" ? "Password (10+ characters)" : "Password"} autoComplete={mode === "signup" ? "new-password" : "current-password"} />
         {err && <p className="text-sm text-bad">{err}</p>}
-        <Button variant="primary" className="w-full" loading={busy}>{mode === "signup" ? "Create account" : "Sign in"}</Button>
+        <Button variant="primary" className="w-full" loading={busy}>{firstRun ? "Create admin account" : mode === "signup" ? "Create account" : "Sign in"}</Button>
         {managed && me.signupOpen && (
           <p className="text-center text-sm text-muted">
             {mode === "login" ? "New here? " : "Have an account? "}

@@ -7,7 +7,6 @@ export const config = {
   host: process.env.HOST ?? "0.0.0.0",
   dataDir: path.resolve(process.env.PATCHPILOT_DATA_DIR ?? "data"),
   secret: process.env.PATCHPILOT_SECRET ?? "",
-  password: process.env.PATCHPILOT_PASSWORD ?? "",
   geminiKeyEnv: process.env.GEMINI_API_KEY ?? "",
   githubToken: process.env.GITHUB_TOKEN ?? "",
   /** Host path prefix -> local path prefix, e.g. "/home/me/services=/services". */

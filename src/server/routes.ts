@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { config } from "./config.js";
 import { sign } from "./crypto.js";
 import {
-  addMemory, countAccounts, createAccount, createHost, deleteHost, deleteMemory, ensureSelfHostedAccount, findAccountByEmail,
+  accountClaimed, addMemory, claimAccount, countAccounts, createAccount, createHost, deleteHost, deleteMemory, ensureSelfHostedAccount, findAccountByEmail,
   getAccount, getHostRecord, getPlan, getRun, getRunLogs, lastScanError, latestPlanFor, latestScan, listHosts, listMemories,
   listPlans, listRuns, updateHost, updateMemory, updatePlan, type HostRecord,
 } from "./db.js";
@@ -115,8 +115,6 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.addHook("preHandler", async (req, reply) => {
     req.accountId = sessionAccount(req);
-    // Self-hosted without a password: everyone is the single admin account.
-    if (selfHosted && !config.password && req.accountId === null) req.accountId = selfHosted.accountId;
     const url = req.url.split("?")[0]!;
     if (!url.startsWith("/api/") || url.startsWith("/api/auth/") || url === "/api/me" || url === "/api/health" || url.startsWith("/api/agent/")) return;
     if (req.accountId === null) return fail(reply, 401, "Login required");
@@ -154,29 +152,29 @@ export async function registerRoutes(app: FastifyInstance) {
     return {
       mode: config.mode,
       account,
-      authRequired: config.mode === "managed" || Boolean(config.password),
-      signupOpen: config.mode === "managed" && (config.signup === "open" || countAccounts() === 0),
+      authRequired: true,
+      // Self-hosted: the admin account is created once, from the first-run screen.
+      signupOpen: selfHosted ? !accountClaimed(selfHosted.accountId) : config.signup === "open" || countAccounts() === 0,
       hosts: account ? listHosts(account.id).map(publicHost) : [],
     };
   });
   app.post("/api/auth/login", async (req, reply) => {
-    const body = z.object({ email: z.string().optional(), password: z.string() }).parse(req.body);
-    if (config.mode === "selfhosted") {
-      const a = crypto.createHash("sha256").update(body.password).digest();
-      const b = crypto.createHash("sha256").update(config.password).digest();
-      if (!config.password || !crypto.timingSafeEqual(a, b)) return fail(reply, 401, "Wrong password");
-      setSession(req, reply, selfHosted!.accountId);
-      return { ok: true };
-    }
-    const acc = body.email ? findAccountByEmail(body.email) : null;
+    const body = z.object({ email: z.string(), password: z.string() }).parse(req.body);
+    const acc = findAccountByEmail(body.email);
     if (!acc || !verifyPassword(body.password, acc.passwordHash)) return fail(reply, 401, "Wrong email or password");
     setSession(req, reply, acc.id);
     return { ok: true };
   });
   app.post("/api/auth/signup", async (req, reply) => {
-    if (config.mode !== "managed") return fail(reply, 404, "Sign-up is only available on managed instances");
-    if (config.signup !== "open" && countAccounts() > 0) return fail(reply, 403, "Sign-up is closed on this instance");
     const body = z.object({ email: z.string().email().max(200), password: z.string().min(10).max(200), name: z.string().max(100).optional() }).parse(req.body);
+    if (selfHosted) {
+      // First run: whoever opens PatchPilot first sets the admin login. After that, sign-up is gone.
+      if (accountClaimed(selfHosted.accountId)) return fail(reply, 403, "This PatchPilot is already set up. Sign in instead.");
+      claimAccount(selfHosted.accountId, body.email, hashPassword(body.password), body.name);
+      setSession(req, reply, selfHosted.accountId);
+      return { ok: true };
+    }
+    if (config.signup !== "open" && countAccounts() > 0) return fail(reply, 403, "Sign-up is closed on this instance");
     if (findAccountByEmail(body.email)) return fail(reply, 409, "An account with this email already exists");
     const id = createAccount(body.email, hashPassword(body.password), body.name);
     setSession(req, reply, id);

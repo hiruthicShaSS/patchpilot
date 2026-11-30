@@ -8,12 +8,9 @@
 
 <h2>Install</h2>
 <pre><code>git clone &lt;repo&gt; patchpilot &amp;&amp; cd patchpilot
-cp .env.example .env</code></pre>
-<p>Edit <code>.env</code>:</p>
-<pre><code>PATCHPILOT_SECRET=$(openssl rand -hex 32)   # encrypts stored keys
-PATCHPILOT_PASSWORD=choose-a-long-password  # protects the UI
-PATCHPILOT_STACKS_DIR=/home/me/services     # where your compose projects live</code></pre>
-<pre><code>docker compose up -d      # or docker-compose up -d</code></pre>
+export PATCHPILOT_STACKS_DIR=/home/me/services   # where your compose projects live (or put it in .env)
+docker compose up -d                            # or docker-compose up -d</code></pre>
+<p>Open <code>http://localhost:8787</code>. It's the same app as the managed version; it just manages this machine's Docker directly. The first screen creates your admin account (no passwords in env files), and your Gemini key goes in <strong>Settings</strong>. Create the account right away: until you do, anyone who can reach the port could claim it.</p>
 <p>The UI listens on <code>127.0.0.1:8787</code>. Put it behind your reverse proxy or SSO (Cloudflare Access, Authelia, Authentik…) if you want to reach it remotely. <strong>Anyone who can use PatchPilot controls your Docker host.</strong></p>
 
 <h2>Why the stacks folder is mounted at the same path</h2>

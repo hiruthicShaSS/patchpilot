@@ -80,12 +80,10 @@ def main():
         }
         if args.mode == "managed":
             env.update({"PATCHPILOT_SIGNUP": "closed", "PATCHPILOT_AGENT_READONLY": "true", "PATCHPILOT_AGENT_TOKEN": ""})
-        else:
-            # A UI password is generated once; read it on the server with: grep PATCHPILOT_PASSWORD .env
-            env["PATCHPILOT_PASSWORD"] = secrets.token_urlsafe(18)
+
         body = "".join(f"{k}={v}\n" for k, v in env.items())
         ssh(args.target, f"umask 077 && cat > {d}/.env", input_bytes=body.encode())
-        print("Wrote a new .env (secret and password generated on the server's copy only; never printed).")
+        print("Wrote a new .env (secret generated on the server's copy only; never printed). Open the UI to create the admin account.")
     for kv in args.set:
         k, _, v = kv.partition("=")
         script = f"cd {d} && touch .env && (grep -v '^{k}=' .env > .env.tmp || true) && printf '%s=%s\\n' {shlex.quote(k)} {shlex.quote(v)} >> .env.tmp && mv .env.tmp .env && chmod 600 .env"

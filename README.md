@@ -24,13 +24,11 @@ Website and docs live in `site/` (served at `/` and `/docs/`); the app is at `/a
 
 ```bash
 git clone <this repo> patchpilot && cd patchpilot
-cp .env.example .env
-# set PATCHPILOT_SECRET (openssl rand -hex 32) and PATCHPILOT_PASSWORD in .env
-# set PATCHPILOT_STACKS_DIR to the folder that holds your compose projects, e.g. /home/me/services
-docker compose up -d          # or: docker-compose up -d
+export PATCHPILOT_STACKS_DIR=/home/me/services   # the folder that holds your compose projects
+docker compose up -d                            # or: docker-compose up -d
 ```
 
-Open <http://localhost:8787>, sign in, go to **Settings**, paste a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Test key**. The first scan runs on startup; after that use **Scan now** or the schedule (12 hours by default).
+Open <http://localhost:8787>. The first screen creates your admin account (email and password; there are no passwords in env files). Then go to **Settings**, paste a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Test key**. The first scan runs on startup; after that use **Scan now** or the schedule (12 hours by default).
 
 ### What the compose file mounts, and why
 
@@ -47,8 +45,8 @@ If you can't mount at the same path (for example Docker Desktop on Windows), set
 
 | Variable | Default | |
 | --- | --- | --- |
-| `PATCHPILOT_SECRET` | *(required in compose)* | Encrypts the stored Gemini key, SMTP URL and your answers (AES-256-GCM, key derived with scrypt). |
-| `PATCHPILOT_PASSWORD` | *(empty)* | Password for the UI. **Set it.** Anyone who can reach PatchPilot controls your Docker host. |
+| `PATCHPILOT_SECRET` | generated into `/data` | Encrypts the stored Gemini key, SMTP URL and your answers (AES-256-GCM, key derived with scrypt). |
+| *(first run)* | | The UI asks you to create the admin account. Do that right after starting: until then, anyone who can reach the port could claim it. |
 | `GEMINI_API_KEY` | | Optional; a key saved in Settings takes precedence. |
 | `PATCHPILOT_PLAN_MODEL` / `PATCHPILOT_FAST_MODEL` | `gemini-3.1-pro-preview` / `gemini-3.8-flash` | Also selectable in Settings from the models your key can use. If the planning model is unavailable, PatchPilot falls back to the next one. |
 | `PATCHPILOT_EXCLUDE` | | Comma-separated container or project names (`*` wildcards) that PatchPilot never inspects or touches. Containers labelled `patchpilot.ignore=true` are skipped too, PatchPilot itself included. |
