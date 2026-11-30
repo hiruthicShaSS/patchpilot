@@ -12,7 +12,7 @@ RUN npm run build && npm prune --omit=dev
 # ---- docker CLI + compose plugin ----
 FROM docker:29-cli AS dockercli
 
-# ---- runtime ----
+# ---- runtime (one image: `server` by default, `agent` for the agent) ----
 FROM node:24-alpine
 LABEL org.opencontainers.image.title="PatchPilot" \
       org.opencontainers.image.description="Finds outdated Docker containers, plans safe upgrades with Gemini, and runs them with backups and automatic rollback." \
@@ -25,15 +25,19 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+COPY site ./site
+COPY docker-entrypoint.sh /usr/local/bin/patchpilot
+RUN chmod +x /usr/local/bin/patchpilot
 ENV NODE_ENV=production \
     PORT=8787 \
     PATCHPILOT_DATA_DIR=/data \
     PATCHPILOT_WEB_DIR=/app/dist/web \
+    PATCHPILOT_SITE_DIR=/app/site \
     NODE_OPTIONS="--max-old-space-size=192"
 VOLUME ["/data"]
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:8787/api/health >/dev/null || exit 1
-ENTRYPOINT ["/sbin/tini", "--"]
-# Happy-eyeballs address racing times out on some Docker networks (seen on Docker Desktop); plain
-# OS-ordered connects are reliable and registries are fine with it.
-CMD ["node", "--no-warnings=ExperimentalWarning", "--no-network-family-autoselection", "dist/server/index.js"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD [ "$(cat /proc/1/cmdline | tr '\0' ' ' | grep -c agent)" = "1" ] || wget -qO- http://127.0.0.1:8787/api/health >/dev/null || exit 1
+# Happy-eyeballs address racing times out on some Docker networks (seen on Docker Desktop), so the
+# entrypoint runs node with --no-network-family-autoselection.
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/patchpilot"]
+CMD ["server"]

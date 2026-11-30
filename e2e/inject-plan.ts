@@ -1,17 +1,18 @@
 /**
  * E2E helper: inject a hand-written plan (bypassing Gemini, but NOT the guards) for a container
  * in the latest scan, so the executor can be tested without an API key.
- *   npx tsx e2e/inject-plan.ts <container> <toTag>
+ *   npx tsx e2e/inject-plan.ts <hostId> <container> <toTag>
  */
 import { createPlan, latestScan, updatePlan } from "../src/server/db.js";
 import { guardPlan, type PlanContext } from "../src/server/plan/guards.js";
 import { withTag } from "../src/server/registry/ref.js";
 import type { UpgradePlan } from "../src/server/shared/types.js";
 
-const [name, to] = process.argv.slice(2);
-const scan = latestScan()!;
+const [hostArg, name, to] = process.argv.slice(2);
+const hostId = Number(hostArg);
+const scan = latestScan(hostId)!;
 const c = scan.containers.find((x) => x.name === name)!;
-if (!c || !to) throw new Error("usage: inject-plan <container> <toTag>");
+if (!c || !to) throw new Error("usage: inject-plan <hostId> <container> <toTag>");
 const stack = scan.containers.filter((x) => x.project === c.project);
 const ctx: PlanContext = { container: c, stack, fromTag: c.tag, toTag: to, updateKind: "patch", evidence: [] };
 const draft: UpgradePlan = {
@@ -27,6 +28,6 @@ const draft: UpgradePlan = {
   healthCheck: { type: "container_health", timeoutSec: 45 }, rollback: [], assumptions: [],
 };
 const g = guardPlan(draft, ctx);
-const id = createPlan({ containerName: c.name, project: c.project, service: c.service, fromTag: c.tag, toTag: to, context: { ...ctx, evidence: undefined } });
+const id = createPlan({ hostId, containerName: c.name, project: c.project, service: c.service, fromTag: c.tag, toTag: to, context: { ...ctx, evidence: undefined } });
 updatePlan(id, { plan: g.plan, issues: g.issues, evidence: [], status: g.blocked ? "blocked" : "ready", model: "hand-written (e2e)" });
 console.log(JSON.stringify({ id, status: g.blocked ? "blocked" : "ready", steps: g.plan.steps.map((s) => `${s.id}:${s.type}${s.backupKind ? ":" + s.backupKind : ""}`), issues: g.issues.map((i) => i.level + ": " + i.message) }, null, 1));
