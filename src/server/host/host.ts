@@ -34,6 +34,8 @@ export interface Host {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
   exists(path: string): Promise<boolean>;
+  /** Translate a path from compose labels into the path to pass to commands on this host. */
+  localPath(path: string): string;
 }
 
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -97,6 +99,9 @@ export function spawnCollect(cmd: string, args: string[], opts: RunOptions = {})
 /** Docker host reached through the local CLI (socket mounted into the container, or Docker Desktop). */
 export class LocalHost implements Host {
   readonly label = "local";
+  localPath(p: string) {
+    return mapHostPath(p);
+  }
   run(argv: string[], opts?: RunOptions) {
     return spawnCollect(argv[0]!, argv.slice(1), opts);
   }
@@ -130,6 +135,9 @@ export class SshHost implements Host {
   constructor(readonly target: string) {}
   get label() {
     return `ssh://${this.target}`;
+  }
+  localPath(p: string) {
+    return p;
   }
   private sshArgs(remote: string) {
     // Reuse one connection for the many short commands a scan makes (not supported by Windows OpenSSH).

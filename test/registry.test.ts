@@ -93,3 +93,16 @@ describe("UpdateChecker", () => {
     expect(localDigestFor(parseImageRef("postgres:16"), ["ghcr.io/x/postgres@sha256:a", "postgres@sha256:b"])).toBe("sha256:b");
   });
 });
+
+describe("UpdateChecker failure handling", () => {
+  it("reports an error (not up to date) when a pinned tag's list can't be fetched", async () => {
+    let calls = 0;
+    const flaky = async (): Promise<Response> => {
+      calls++;
+      throw new TypeError("fetch failed");
+    };
+    const u = await new UpdateChecker(new RegistryClient(flaky as any)).check(container({ image: "postgres:16.1.0", tag: "16.1.0" }));
+    expect(u.status).toBe("error");
+    expect(calls).toBe(3); // retried
+  });
+});

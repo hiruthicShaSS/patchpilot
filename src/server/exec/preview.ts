@@ -17,7 +17,7 @@ export async function previewPlan(host: Host, plan: UpgradePlan, c: ContainerInf
   const out: Record<string, StepPreview> = {};
   let compose: string[];
   try {
-    compose = [...(await composeBinary(host)), ...projectArgs(c)];
+    compose = [...(await composeBinary(host)), ...projectArgs(c, (x) => host.localPath(x))];
   } catch {
     compose = ["docker", "compose", "-p", c.project ?? "?"];
   }

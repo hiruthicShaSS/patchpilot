@@ -31,11 +31,11 @@ export async function composeBinary(host: Host): Promise<string[]> {
 }
 
 /** Arguments that select exactly the project a container came from. Works for compose v1 and v2. */
-export function projectArgs(c: Pick<ContainerInfo, "project" | "workingDir" | "configFiles">): string[] {
+export function projectArgs(c: Pick<ContainerInfo, "project" | "workingDir" | "configFiles">, mapPath: (p: string) => string = (p) => p): string[] {
   if (!c.project) throw new Error("Container is not part of a compose project");
   const args = ["-p", c.project];
-  if (c.workingDir) args.push("--project-directory", c.workingDir);
-  for (const f of c.configFiles) args.push("-f", f);
+  if (c.workingDir) args.push("--project-directory", mapPath(c.workingDir));
+  for (const f of c.configFiles) args.push("-f", mapPath(f));
   return args;
 }
 

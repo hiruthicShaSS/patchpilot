@@ -58,6 +58,9 @@ class FakeHost implements Host {
   async exists(p: string) {
     return this.files.has(p);
   }
+  localPath(p: string) {
+    return p;
+  }
 }
 
 const base = { imageId: "", repoDigests: [], registry: "", state: "running", status: "", created: "", project: "demo", workingDir: "/srv/demo",

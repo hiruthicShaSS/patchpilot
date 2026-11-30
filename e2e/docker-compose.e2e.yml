@@ -1,0 +1,10 @@
+# Local e2e override (Docker Desktop on Windows): compose labels carry Windows paths, so map
+# them onto the demo stacks mounted at /stacks inside the container.
+#   PATCHPILOT_SECRET=dev PATCHPILOT_PORT=8788 docker compose -f docker-compose.yml -f e2e/docker-compose.e2e.yml up -d
+services:
+  patchpilot:
+    container_name: patchpilot-e2e
+    volumes:
+      - ./e2e/stacks:/stacks
+    environment:
+      PATCHPILOT_PATH_MAP: 'F:\projects\patchpilot\e2e\stacks=/stacks'

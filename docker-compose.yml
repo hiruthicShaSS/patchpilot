@@ -1,0 +1,35 @@
+# PatchPilot — copy .env.example to .env, set PATCHPILOT_SECRET and PATCHPILOT_PASSWORD, then:
+#   docker compose up -d        (or docker-compose up -d)
+# and open http://localhost:8787
+services:
+  patchpilot:
+    build: .
+    image: patchpilot:latest
+    container_name: patchpilot
+    restart: unless-stopped
+    ports:
+      # Loopback only by default. Put it behind a reverse proxy / SSO before exposing it:
+      # PatchPilot controls your Docker host.
+      - "127.0.0.1:${PATCHPILOT_PORT:-8787}:8787"
+    environment:
+      PATCHPILOT_SECRET: ${PATCHPILOT_SECRET:?Set PATCHPILOT_SECRET in .env (openssl rand -hex 32)}
+      PATCHPILOT_PASSWORD: ${PATCHPILOT_PASSWORD:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      PATCHPILOT_EXCLUDE: ${PATCHPILOT_EXCLUDE:-}
+      PATCHPILOT_BACKUP_DIR: /backups
+      PATCHPILOT_PATH_MAP: ${PATCHPILOT_PATH_MAP:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - patchpilot-data:/data
+      - ${PATCHPILOT_BACKUPS:-./backups}:/backups
+      # Your compose projects, mounted at the SAME path as on the host so PatchPilot can
+      # read/edit compose files and relative bind mounts keep working.
+      - ${PATCHPILOT_STACKS_DIR:-/srv}:${PATCHPILOT_STACKS_DIR:-/srv}
+    labels:
+      patchpilot.ignore: "true" # never plan upgrades of itself
+    mem_limit: 256m
+
+volumes:
+  patchpilot-data:

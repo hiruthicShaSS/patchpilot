@@ -56,7 +56,8 @@ export class UpdateChecker {
         if (parseTag(c.tag)) tags = await this.tags(ref);
       } catch (e) {
         if (e instanceof RegistryError && e.status === 401) throw e;
-        // Tag listing is optional; digest comparison still works without it.
+        // Floating tags can still be checked by digest; pinned tags can't be judged without the list.
+        if (!base.floating) throw e;
       }
       const candidates = findCandidates(c.tag, tags);
       let remote: string | undefined;

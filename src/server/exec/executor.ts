@@ -108,7 +108,7 @@ export class Executor {
   }
 
   private async composeCmd(): Promise<string[]> {
-    if (!this.compose) this.compose = [...(await composeBinary(this.d.host)), ...projectArgs(this.d.container)];
+    if (!this.compose) this.compose = [...(await composeBinary(this.d.host)), ...projectArgs(this.d.container, (x) => this.d.host.localPath(x))];
     return this.compose;
   }
 

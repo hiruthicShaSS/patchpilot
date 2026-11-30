@@ -34,7 +34,15 @@ export class RegistryClient {
     const doFetch = async (token?: string) => {
       const headers = new Headers(init.headers);
       if (token) headers.set("Authorization", `Bearer ${token}`);
-      return this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
+      // Retry transient network failures (DNS hiccups right after container start, resets).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(this.timeoutMs) });
+        } catch (e) {
+          if (attempt >= 2) throw new RegistryError(`Network error talking to ${ref.registry}: ${(e as Error).message}`);
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1) ** 2));
+        }
+      }
     };
     let res = await doFetch(this.tokens.get(key));
     if (res.status === 401) {
