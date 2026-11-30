@@ -40,7 +40,9 @@ function NavItem({ to, icon, children }: { to: string; icon: ReactNode; children
 
 function Shell({ children, authRequired }: { children: ReactNode; authRequired: boolean }) {
   const loc = useLocation();
-  useEffect(() => window.scrollTo(0, 0), [loc.pathname]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [loc.pathname]);
   return (
     <div className="flex min-h-screen">
       <aside className="sticky top-0 flex h-screen w-16 shrink-0 flex-col border-r border-line bg-panel px-2 py-4 md:w-56 md:px-3">

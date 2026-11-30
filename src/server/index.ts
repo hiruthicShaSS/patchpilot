@@ -14,7 +14,7 @@ async function main() {
   await registerRoutes(app);
 
   if (fs.existsSync(path.join(config.webDir, "index.html"))) {
-    await app.register(fastifyStatic, { root: config.webDir, wildcard: false });
+    await app.register(fastifyStatic, { root: config.webDir, maxAge: "1h", immutable: false });
     // SPA fallback: any non-API GET serves index.html.
     app.setNotFoundHandler((req, reply) => {
       if (req.method === "GET" && !req.url.startsWith("/api/")) return reply.sendFile("index.html");

@@ -98,7 +98,10 @@ async function execute(runId: number, planId: number, stepStatus: Record<string,
       emit(runId, { type: "run", status: "rolling_back", error: msg });
       try {
         await ex.rollback(msg);
-        for (const [id, st] of Object.entries(stepStatus)) if (st === "ok" || st === "failed") stepStatus[id] = "rolled_back";
+        for (const [id, st] of Object.entries(stepStatus)) {
+          if (st === "ok") stepStatus[id] = "rolled_back";
+          else if (st === "pending") stepStatus[id] = "skipped";
+        }
         updateRun(runId, { status: "rolled_back", stepStatus, finished: true, state: ex.state });
         emit(runId, { type: "run", status: "rolled_back", error: msg });
         void notify(`↩ ${rec.containerName} upgrade rolled back`, `Run #${runId} failed (${msg}) and PatchPilot restored the previous version.`);

@@ -3,7 +3,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]"], // Google API keys
   [/gh[pousr]_[0-9A-Za-z]{20,}/g, "[redacted]"], // GitHub tokens
   [/(Bearer\s+)[\w.~+/-]+=*/g, "$1[redacted]"],
-  [/(x-goog-api-key|authorization|password|passwd|token|secret|api_key|apikey)(["']?\s*[:=]\s*["']?)(?!Bearer\s|\[redacted)([^\s"',}]+)/gi, "$1$2[redacted]"],
+  [/(x-goog-api-key|authorization|password|passwd|token|secret|api_key|apikey)(["']?\s*[:=]\s*["']?)(?!Bearer\s|\[redacted|[+\-$])([^\s"',}]+)/gi, "$1$2[redacted]"],
   [/(\w+:\/\/[^:/\s]+:)[^@\s]+@/g, "$1[redacted]@"], // credentials in URLs (smtp://user:pass@host)
 ];
 

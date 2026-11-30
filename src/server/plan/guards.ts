@@ -255,7 +255,10 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
         backedUp.add(t.name);
         continue;
       }
-      plan.steps.splice(i, 0, ...inserted);
+      // Back up before anything else touches this container (ahead of edits/pulls too).
+      const at = Math.max(0, plan.steps.findIndex((x) => resolve(x)?.name === t.name));
+      const pos = Math.min(at, i);
+      plan.steps.splice(pos, 0, ...inserted);
       i += inserted.length;
       backedUp.add(t.name);
       fixed(`Inserted backup of ${t.name} before "${s.title}".`, s.id);

@@ -176,8 +176,14 @@ export class Executor {
       }
       this.d.saveState(this.state);
     }
-    // Final health check from the plan.
+    // Final health check from the plan (skipped when the last step already verified the target).
     const hc = this.d.plan.healthCheck;
+    const lastStep = this.d.plan.steps.at(-1);
+    const alreadyChecked = lastStep && (lastStep.type === "wait_healthy" || lastStep.type === "verify_http") && this.target(lastStep).name === this.d.container.name && (hc.type !== "http" || lastStep.type === "verify_http");
+    if (alreadyChecked) {
+      this.info("All steps completed and the service is healthy.");
+      return;
+    }
     this.info(`Final health check (${hc.type})`);
     if (hc.type === "http" && hc.url) await this.verifyHttp(this.d.container, hc.url, hc.expectStatus ?? 200, hc.timeoutSec, "health");
     else await this.waitHealthy(this.d.container, hc.timeoutSec, "health");
@@ -357,7 +363,11 @@ export class Executor {
       if (st.Status === "exited" || st.Status === "dead") throw new StepError(`${name} exited with code ${st.ExitCode}`);
       if (st.Health) {
         if (st.Health.Status === "healthy") return this.info(`${name} is healthy.`, stepId);
-        if (st.Health.Status === "unhealthy") throw new StepError(`${name} is unhealthy: ${st.Health.Log?.at(-1)?.Output?.trim() ?? ""}`);
+        if (st.Health.Status === "unhealthy") {
+          const last = st.Health.Log?.at(-1);
+          const out = last?.Output?.trim();
+          throw new StepError(`${name} is unhealthy: healthcheck exited ${last?.ExitCode ?? "?"}${out ? ` (${out.slice(0, 300)})` : ""}`);
+        }
       } else if (st.Status === "running") {
         const restarts = info.RestartCount ?? 0;
         if (restarts !== lastRestarts) {
