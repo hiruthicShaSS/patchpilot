@@ -47,6 +47,10 @@ const MIGRATIONS = [
    CREATE INDEX plans_host ON plans(host_id);
    CREATE INDEX runs_host ON runs(host_id);
    CREATE INDEX scans_host ON scans(host_id);`,
+  // v3: stack-level plans (several services at once) and when a plan was generated (cache labels).
+  `ALTER TABLE plans ADD COLUMN scope TEXT NOT NULL DEFAULT 'container';
+   ALTER TABLE plans ADD COLUMN targets TEXT;
+   ALTER TABLE plans ADD COLUMN planned_at TEXT;`,
 ];
 
 db.exec("PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)");
@@ -113,7 +117,8 @@ export function putResearch(image: string, from: string, to: string, ev: Evidenc
 // ---------- plans ----------
 function rowToPlan(r: any): PlanRecord {
   return {
-    id: r.id, hostId: r.host_id, containerName: r.container_name, project: r.project ?? undefined, service: r.service ?? undefined,
+    id: r.id, hostId: r.host_id, scope: r.scope ?? "container", targets: j(r.targets, undefined), plannedAt: r.planned_at ?? undefined,
+    containerName: r.container_name, project: r.project ?? undefined, service: r.service ?? undefined,
     fromTag: r.from_tag, toTag: r.to_tag, status: r.status, plan: j<UpgradePlan | undefined>(r.plan, undefined),
     issues: j<GuardIssue[]>(r.issues, []), review: j(r.review, undefined), evidence: j<EvidenceSource[]>(r.evidence, []),
     answered: Object.keys(j<Record<string, string>>(r.answer_preview, {})),
@@ -121,20 +126,21 @@ function rowToPlan(r: any): PlanRecord {
     error: r.error ?? undefined,
   };
 }
-export function createPlan(p: { hostId: number; containerName: string; project?: string; service?: string; fromTag: string; toTag: string; context: unknown }): number {
-  return Number(db.prepare(`INSERT INTO plans (host_id, container_name, project, service, from_tag, to_tag, status, context, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`).run(p.hostId, p.containerName, p.project ?? null, p.service ?? null, p.fromTag, p.toTag,
-    JSON.stringify(p.context), now(), now()).lastInsertRowid);
+export function createPlan(p: { hostId: number; containerName: string; project?: string; service?: string; fromTag: string; toTag: string; context: unknown;
+  scope?: "container" | "stack"; targets?: PlanRecord["targets"] }): number {
+  return Number(db.prepare(`INSERT INTO plans (host_id, container_name, project, service, from_tag, to_tag, status, context, created_at, updated_at, scope, targets)
+    VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`).run(p.hostId, p.containerName, p.project ?? null, p.service ?? null, p.fromTag, p.toTag,
+    JSON.stringify(p.context), now(), now(), p.scope ?? "container", p.targets ? JSON.stringify(p.targets) : null).lastInsertRowid);
 }
 export function updatePlan(id: number, patch: Partial<{ status: PlanRecord["status"]; plan: UpgradePlan; issues: GuardIssue[];
   review: PlanRecord["review"]; evidence: EvidenceSource[]; answersEnc: string; answerPreview: Record<string, string>;
-  model: string; error: string | null }>) {
+  model: string; error: string | null; planned: boolean }>) {
   const map: Record<string, [string, unknown]> = {
     status: ["status", patch.status], plan: ["plan", patch.plan && JSON.stringify(patch.plan)],
     issues: ["issues", patch.issues && JSON.stringify(patch.issues)], review: ["review", patch.review && JSON.stringify(patch.review)],
     evidence: ["evidence", patch.evidence && JSON.stringify(patch.evidence)], answersEnc: ["answers", patch.answersEnc],
     answerPreview: ["answer_preview", patch.answerPreview && JSON.stringify(patch.answerPreview)], model: ["model", patch.model],
-    error: ["error", patch.error],
+    error: ["error", patch.error], planned: ["planned_at", patch.planned ? now() : undefined],
   };
   const sets: string[] = [];
   const vals: any[] = [];

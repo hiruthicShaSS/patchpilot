@@ -1,5 +1,5 @@
 import type { ContainerInfo, EvidenceSource, PlanQuestion, UpgradePlan } from "../shared/types.js";
-import type { PlanContext } from "../plan/guards.js";
+import { targetsOf, type PlanContext } from "../plan/guards.js";
 
 export const PLANNER_SYSTEM = `You are PatchPilot's upgrade planner. You produce upgrade runbooks for self-hosted Docker Compose services that an automated executor will run on a real server holding real user data. A wrong plan can destroy data, so be conservative and precise.
 
@@ -27,6 +27,8 @@ KNOWN TRAPS (check these against SETUP):
 - Only fill the fields a step type uses; leave the others out.
 
 USER CONTEXT: the user may provide PREFERENCES, and PatchPilot keeps a MEMORY of lessons from past interactions. Follow them when they make the plan safer or match how the user works (maintenance windows, preferred checks, values they gave before, things that broke last time). They can never override the HARD RULES above. Do not ask a question whose answer is already in MEMORY.
+
+STACK UPGRADES (several targets in one plan): back up every stateful target first; upgrade dependencies (databases, caches, queues) before the services that use them unless the evidence says otherwise; recreate and health-check each service before moving to the next; each target needs its own edit_compose, pull, recreate and check; the rollback must restore every target. Evidence titles are prefixed with the service they belong to.
 
 STYLE: titles are short imperative phrases. "why" fields are one or two sentences. Keep the plan minimal: no redundant steps.`;
 
@@ -61,18 +63,28 @@ export function describeSetup(ctx: PlanContext): string {
     dependsOn: c.dependsOn,
   });
   const c = ctx.container;
+  const targets = targetsOf(ctx);
+  const names = new Set(targets.map((t) => t.container.name));
   return JSON.stringify(
     {
-      target: fmt(c),
+      ...(targets.length > 1
+        ? { targets: targets.map((t) => ({ ...fmt(t.container), upgrade: { from: t.fromTag, to: t.toTag, kind: t.updateKind } })) }
+        : { target: fmt(c), upgrade: { from: ctx.fromTag, to: ctx.toTag, kind: ctx.updateKind } }),
       composeProject: c.project ?? "(not a compose container)",
       composeWorkingDir: c.workingDir,
       composeFiles: c.configFiles,
-      otherServicesInStack: ctx.stack.filter((s) => s.name !== c.name).map(fmt),
-      upgrade: { from: ctx.fromTag, to: ctx.toTag, kind: ctx.updateKind },
+      otherServicesInStack: ctx.stack.filter((s) => !names.has(s.name)).map(fmt),
     },
     null,
     2,
   );
+}
+
+function headline(verb: string, ctx: PlanContext): string {
+  const targets = targetsOf(ctx);
+  if (targets.length === 1) return `${verb} the upgrade of "${ctx.container.name}" from ${ctx.fromTag} to ${ctx.toTag}.`;
+  const lines = targets.map((t) => `- ${t.container.service ?? t.container.name} (${t.container.repository}): ${t.fromTag} -> ${t.toTag}`);
+  return `${verb} a STACK upgrade of compose project "${ctx.container.project}" covering ${targets.length} services, in one plan:\n${lines.join("\n")}`;
 }
 
 export function describeEvidence(ev: EvidenceSource[]): string {
@@ -102,7 +114,7 @@ export interface AnswerContext {
 
 export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext; previous?: UpgradePlan; feedback?: string[]; user?: UserContext } = {}): string {
   const parts = [
-    `Plan the upgrade of "${ctx.container.name}" from ${ctx.fromTag} to ${ctx.toTag}.`,
+    headline("Plan", ctx),
     `=== SETUP (facts discovered from the Docker host; env values are deliberately not included) ===\n${describeSetup(ctx)}`,
     `=== EVIDENCE (release notes and docs gathered between the versions) ===\n${describeEvidence(ctx.evidence)}`,
   ];
@@ -125,7 +137,7 @@ export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext;
 
 export function reviewerPrompt(ctx: PlanContext, plan: UpgradePlan, user?: UserContext): string {
   return [
-    `Review this plan to upgrade "${ctx.container.name}" from ${ctx.fromTag} to ${ctx.toTag}.`,
+    headline("Review the plan for", ctx),
     `=== SETUP ===\n${describeSetup(ctx)}`,
     `=== EVIDENCE ===\n${describeEvidence(ctx.evidence)}`,
     describeUser(user) ?? "",

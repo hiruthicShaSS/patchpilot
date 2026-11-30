@@ -9,7 +9,7 @@ import {
   listPlans, listRuns, updateHost, updateMemory, updatePlan, type HostRecord,
 } from "./db.js";
 import { isScanning, scan } from "./scanner.js";
-import { answerPlan, findContainer, isPlanning, planPhase, rejectPlan, runPlanning, startPlan } from "./plan/planner.js";
+import { answerPlan, findContainer, isPlanning, planPhase, rejectPlan, resolvePlanContainers, runPlanning, startPlan, startStackPlan } from "./plan/planner.js";
 import { activeRunId, approveAndRun, rollbackRun, runEvents } from "./runs.js";
 import { listModels } from "./llm/gemini.js";
 import { getApiKey, getHostById, publicSettings, saveSettings, storeApiKey } from "./settings.js";
@@ -228,17 +228,23 @@ export async function registerRoutes(app: FastifyInstance) {
     const h = ownHost(req, idParam(req));
     const s = latestScan(h.id);
     const plans = listPlans([h.id], 300);
-    const planFor = (name: string, to?: string) => plans.find((p) => p.containerName === name && (!to || p.toTag === to) && p.status !== "rejected");
+    const planFor = (name: string, to?: string) => plans.find((p) => p.scope !== "stack" && p.containerName === name && (!to || p.toTag === to) && p.status !== "rejected");
+    const stackPlans: Record<string, { id: number; status: string; risk?: string; plannedAt?: string; targets: number }> = {};
+    for (const p of plans) {
+      if (p.scope === "stack" && p.project && !stackPlans[p.project] && !["rejected", "approved"].includes(p.status))
+        stackPlans[p.project] = { id: p.id, status: p.status, risk: p.plan?.risk, plannedAt: p.plannedAt, targets: p.targets?.length ?? 0 };
+    }
     return {
       host: publicHost(h),
       scanning: isScanning(h.id),
       lastError: lastScanError(h.id),
       activeRun: activeRunId(h.id),
+      stackPlans,
       scan: s && {
         ...s,
         containers: s.containers.map((c) => {
           const p = planFor(c.name, c.update.targetTag);
-          return { ...c, plan: p ? { id: p.id, status: p.status, risk: p.plan?.risk, toTag: p.toTag } : undefined };
+          return { ...c, plan: p ? { id: p.id, status: p.status, risk: p.plan?.risk, toTag: p.toTag, plannedAt: p.plannedAt } : undefined };
         }),
       },
     };
@@ -264,28 +270,32 @@ export async function registerRoutes(app: FastifyInstance) {
   // ---------- plans ----------
   app.get("/api/plans", async (req) => listPlans(myHostIds(req), 200).map(({ evidence, plan, ...p }) => ({ ...p, risk: plan?.risk })));
   app.post("/api/plans", async (req) => {
-    const body = z.object({ hostId: z.number().int(), container: z.string(), toTag: z.string().optional(), force: z.boolean().optional() }).parse(req.body);
+    const body = z.object({
+      hostId: z.number().int(),
+      container: z.string().optional(),
+      toTag: z.string().optional(),
+      /** Stack plan: every (or the selected) service of a compose project in one plan. */
+      project: z.string().optional(),
+      targets: z.array(z.object({ container: z.string(), toTag: z.string().optional() })).max(30).optional(),
+      force: z.boolean().optional(),
+    }).parse(req.body);
     const h = ownHost(req, body.hostId);
-    const found = findContainer(h.id, body.container);
-    const to = body.toTag ?? found?.container.update?.targetTag;
-    if (!body.force && to) {
-      const existing = latestPlanFor(h.id, body.container, to);
-      if (existing && existing.fromTag === found?.container.tag && existing.status !== "approved") return existing;
-    }
     if (!getApiKey(acct(req))) throw httpError(412, "Add a Gemini API key in Settings first.");
-    return startPlan(h.id, body.container, body.toTag);
+    if (body.project) return startStackPlan(h.id, body.project, body.targets, body.force);
+    if (!body.container) throw httpError(400, "container or project is required");
+    return startPlan(h.id, body.container, body.toTag, body.force);
   });
   app.get("/api/plans/:id", async (req) => {
     const id = idParam(req);
     const p = ownPlan(req, id);
-    const found = findContainer(p.hostId, p.containerName);
+    const found = resolvePlanContainers(p);
     const run = listRuns([p.hostId], 500).find((r) => r.planId === id);
     return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container, runId: run?.id };
   });
   app.get("/api/plans/:id/preview", async (req, reply) => {
     const p = ownPlan(req, idParam(req));
     if (!p.plan) return fail(reply, 404, "Plan not ready");
-    const found = findContainer(p.hostId, p.containerName);
+    const found = resolvePlanContainers(p);
     if (!found) return fail(reply, 404, "Container not in latest scan");
     const { host } = getHostById(p.hostId);
     return previewPlan(host, p.plan, found.container, found.stack, host.helperImage);
@@ -294,6 +304,14 @@ export async function registerRoutes(app: FastifyInstance) {
     const p = ownPlan(req, idParam(req));
     const { answers } = z.object({ answers: z.record(z.string(), z.string().max(4000)) }).parse(req.body);
     return answerPlan(p.id, answers);
+  });
+  // Refresh: re-fetch every source (bypassing the research cache) and plan again.
+  app.post("/api/plans/:id/refresh", async (req) => {
+    const p = ownPlan(req, idParam(req));
+    if (p.status === "approved") throw httpError(409, "This plan already ran; start a new plan instead.");
+    updatePlan(p.id, { status: "draft", error: null });
+    void runPlanning(p.id, { refresh: true });
+    return getPlan(p.id);
   });
   app.post("/api/plans/:id/retry", async (req) => {
     const p = ownPlan(req, idParam(req));

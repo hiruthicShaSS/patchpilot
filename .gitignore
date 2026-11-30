@@ -7,3 +7,4 @@ e2e/stacks/**/.bak*
 e2e/stacks/**/*.bak
 backups/
 site/docs/
+e2e/.local-admin.json

@@ -2,12 +2,23 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, ExternalLink, FileText, Info, ListChecks, ListFilter, RefreshCcw,
-  ShieldQuestion, Sparkles, Wrench, X,
+  ShieldQuestion, Sparkles, Wrench, X, Layers, History, RefreshCw, BookOpen,
 } from "lucide-react";
 import { api, type PlanDetail, type StepPreview } from "../api";
 import type { PlanQuestion, PlanStep } from "../../server/shared/types";
 import { Badge, Button, Card, Code, Diff, Empty, Field, RiskBadge, STEP_ICON, STEP_LABEL, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { VersionPicker } from "../VersionPicker";
+
+const SOURCE_KIND: Record<string, { label: string; tone: "ok" | "info" | "accent" | "muted" | "warn" }> = {
+  github_release: { label: "release", tone: "ok" },
+  changelog: { label: "changelog", tone: "ok" },
+  upgrade_guide: { label: "upgrade guide", tone: "accent" },
+  docs: { label: "official docs", tone: "accent" },
+  web: { label: "web", tone: "info" },
+  dockerhub: { label: "Docker Hub", tone: "muted" },
+  label: { label: "image label", tone: "muted" },
+  note: { label: "note", tone: "warn" },
+};
 
 const PHASES = [
   { id: "research", label: "Gathering release notes" },
@@ -129,7 +140,7 @@ export function PlanPage() {
   const [preview, setPreview] = useState<Record<string, StepPreview>>({});
   const [err, setErr] = useState("");
   const [ack, setAck] = useState({ exec: false, manual: false });
-  const [busy, setBusy] = useState<"" | "approve" | "reject" | "retry">("");
+  const [busy, setBusy] = useState<"" | "approve" | "reject" | "retry" | "refresh">("");
   const [showRollback, setShowRollback] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -154,11 +165,16 @@ export function PlanPage() {
   const issues = p?.issues ?? [];
   const errors = issues.filter((i) => i.level === "error");
   const sources = useMemo(() => (p?.evidence ?? []).filter((e) => e.url), [p?.evidence]);
+  const citedUrls = useMemo(() => new Set((p?.plan?.breakingChanges ?? []).filter((b) => b.verified).map((b) => b.citation.url)), [p?.plan]);
+  const isStack = p?.scope === "stack";
+  const fetchedAt = useMemo(() => (p?.evidence ?? []).map((e) => e.fetchedAt).filter(Boolean).sort()[0], [p?.evidence]);
+  // A plan is worth refreshing after a week, or when a container no longer runs the planned "from" version.
+  const stale = Boolean(p?.plannedAt && Date.now() - Date.parse(p.plannedAt) > 7 * 86400_000);
 
   if (err && !p) return <Empty title="Could not load plan">{err}</Empty>;
   if (!p) return <div className="flex justify-center py-20"><Spinner className="size-6 text-muted" /></div>;
 
-  async function act(kind: "approve" | "reject" | "retry") {
+  async function act(kind: "approve" | "reject" | "retry" | "refresh") {
     setBusy(kind);
     setErr("");
     try {
@@ -168,6 +184,9 @@ export function PlanPage() {
       } else if (kind === "reject") {
         await api.reject(id, reason || undefined);
         nav("/");
+      } else if (kind === "refresh") {
+        await api.refreshPlan(id);
+        await load();
       } else {
         await api.retry(id);
         await load();
@@ -186,26 +205,55 @@ export function PlanPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="truncate text-xl font-semibold tracking-tight">{p.service ?? p.containerName}</h1>
+            <h1 className="truncate text-xl font-semibold tracking-tight">{isStack ? p.containerName : p.service ?? p.containerName}</h1>
+            {isStack && <Badge tone="accent" icon={<Layers className="size-3" />}>stack plan · {p.targets?.length} services</Badge>}
             {plan && !p.planning && <RiskBadge risk={plan.risk} />}
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-sm">
-            <span className="text-muted">{p.container?.repository}</span>
-            <code className="rounded bg-panel-2 px-1.5 py-0.5">{p.fromTag}</code>
-            <ArrowRight className="size-3.5 text-muted" />
-            <code className="rounded bg-accent/10 px-1.5 py-0.5 text-accent">{p.toTag}</code>
-          </div>
-          <p className="mt-1 text-xs text-muted">{p.project && <>Stack <span className="font-mono">{p.project}</span> · </>}Plan #{p.id} · {timeAgo(p.updatedAt)}{p.model && <> · {p.model}</>}</p>
+          {isStack ? (
+            <ul className="mt-2 space-y-1">
+              {(p.targets ?? []).map((t) => (
+                <li key={t.containerName} className="flex flex-wrap items-center gap-2 font-mono text-sm">
+                  <span className="w-32 truncate font-sans font-medium">{t.service ?? t.containerName}</span>
+                  <span className="text-muted">{t.repository}</span>
+                  <code className="rounded bg-panel-2 px-1.5 py-0.5">{t.fromTag}</code>
+                  <ArrowRight className="size-3.5 text-muted" />
+                  <code className="rounded bg-accent/10 px-1.5 py-0.5 text-accent">{t.toTag}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-sm">
+              <span className="text-muted">{p.container?.repository}</span>
+              <code className="rounded bg-panel-2 px-1.5 py-0.5">{p.fromTag}</code>
+              <ArrowRight className="size-3.5 text-muted" />
+              <code className="rounded bg-accent/10 px-1.5 py-0.5 text-accent">{p.toTag}</code>
+            </div>
+          )}
+          <p className="mt-1 text-xs text-muted">{!isStack && p.project && <>Stack <span className="font-mono">{p.project}</span> · </>}Plan #{p.id}{p.model && <> · {p.model}</>}</p>
         </div>
         <div className="flex gap-1">
-          {p.status !== "approved" && (
+          {p.status !== "approved" && !isStack && (
             <Button size="sm" variant="ghost" icon={<ListFilter className="size-3.5" />} onClick={() => setPicking(true)}>Change version</Button>
-          )}
-          {!p.planning && p.status !== "approved" && (
-            <Button size="sm" variant="ghost" icon={<RefreshCcw className="size-3.5" />} loading={busy === "retry"} onClick={() => act("retry")}>Re-plan</Button>
           )}
         </div>
       </div>
+
+      {!p.planning && p.status !== "approved" && (p.plannedAt || p.status === "error") && (
+        <div className={cx("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 py-2.5 text-sm", stale ? "border-warn/40 bg-warn/5" : "border-line bg-panel")}>
+          <History className={cx("size-4 shrink-0", stale ? "text-warn" : "text-muted")} />
+          <span className="min-w-0 flex-1">
+            {p.plannedAt ? <>
+              <strong>Cached plan</strong> from {timeAgo(p.plannedAt)}
+              {fetchedAt && <> · sources fetched {timeAgo(fetchedAt)}</>}
+              {stale && <span className="text-warn"> · may be out of date</span>}
+            </> : "No plan yet."}
+          </span>
+          <Button size="sm" variant="ghost" icon={<RefreshCcw className="size-3.5" />} loading={busy === "retry"} onClick={() => act("retry")}
+            title="Plan again with the same sources (cheaper)">Re-plan</Button>
+          <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} loading={busy === "refresh"} onClick={() => act("refresh")}
+            title="Fetch release notes, docs and web sources again, then plan from scratch">Refresh sources &amp; plan</Button>
+        </div>
+      )}
 
       {p.status === "error" && (
         <Card className="border-bad/50">
@@ -259,14 +307,28 @@ export function PlanPage() {
 
           <Card title={<span className="flex items-center gap-2"><FileText className="size-4" /> What's new</span>}>
             <p className="whitespace-pre-line text-sm leading-relaxed">{plan.releaseNotesSummary}</p>
-            {sources.length > 0 && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {sources.map((s, i) => (
-                  <a key={i} href={s.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-muted hover:text-fg">
-                    {s.title} <ExternalLink className="size-3" />
-                  </a>
-                ))}
-              </div>
+          </Card>
+
+          <Card pad={false} title={<span className="flex items-center gap-2"><BookOpen className="size-4" /> Sources ({sources.length})</span>}
+            actions={<span className="text-xs text-muted">What the plan was built from. Breaking changes must quote one of these.</span>}>
+            {sources.length === 0 ? <p className="px-4 py-6 text-sm text-muted">No sources were found for this upgrade.</p> : (
+              <ul className="divide-y divide-line">
+                {sources.map((s, i) => {
+                  const cited = citedUrls.has(s.url);
+                  const meta = SOURCE_KIND[s.kind] ?? { label: s.kind, tone: "muted" as const };
+                  let host = "";
+                  try { host = new URL(s.url).hostname.replace(/^www\./, ""); } catch { /* no url */ }
+                  return (
+                    <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
+                      <Badge tone={meta.tone}>{meta.label}</Badge>
+                      <a href={s.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline" title={s.url}>{s.title}</a>
+                      {cited && <Badge tone="ok" icon={<BadgeCheck className="size-3" />}>cited</Badge>}
+                      <span className="text-xs text-muted">{host}{s.fetchedAt && <> · {timeAgo(s.fetchedAt)}</>} · {Math.max(1, Math.round(s.text.length / 1000))}k chars</span>
+                      <a href={s.url} target="_blank" rel="noreferrer" className="text-muted hover:text-fg" aria-label="Open source"><ExternalLink className="size-3.5" /></a>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </Card>
 

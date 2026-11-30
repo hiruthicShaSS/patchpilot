@@ -14,13 +14,14 @@ export type HostCreated = { host: HostInfo; token?: string; install?: { docker: 
 
 export type ScanContainer = ContainerInfo & {
   update: UpdateInfo;
-  plan?: { id: number; status: PlanRecord["status"]; risk?: string; toTag: string };
+  plan?: { id: number; status: PlanRecord["status"]; risk?: string; toTag: string; plannedAt?: string };
 };
 export interface ScanResponse {
   host: HostInfo;
   scanning: boolean;
   lastError: { at: string; error: string } | null;
   activeRun: number | null;
+  stackPlans: Record<string, { id: number; status: string; risk?: string; plannedAt?: string; targets: number }>;
   scan: (Omit<ScanResult, "containers"> & { containers: ScanContainer[] }) | null;
 }
 export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number };
@@ -65,6 +66,9 @@ export const api = {
   deleteMemory: (id: number) => req("DELETE", `/api/memory/${id}`),
   plans: () => req<Array<Omit<PlanRecord, "plan" | "evidence"> & { risk?: string }>>("GET", "/api/plans"),
   createPlan: (hostId: number, container: string, toTag?: string, force?: boolean) => req<PlanRecord>("POST", "/api/plans", { hostId, container, toTag, force }),
+  createStackPlan: (hostId: number, project: string, targets?: Array<{ container: string; toTag?: string }>, force?: boolean) =>
+    req<PlanRecord>("POST", "/api/plans", { hostId, project, targets, force }),
+  refreshPlan: (id: number) => req<PlanRecord>("POST", `/api/plans/${id}/refresh`, {}),
   plan: (id: number) => req<PlanDetail>("GET", `/api/plans/${id}`),
   preview: (id: number) => req<Record<string, StepPreview>>("GET", `/api/plans/${id}/preview`),
   answer: (id: number, answers: Record<string, string>) => req<PlanRecord>("POST", `/api/plans/${id}/answers`, { answers }),

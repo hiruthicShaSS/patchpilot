@@ -188,31 +188,126 @@ export class Researcher {
     return out;
   }
 
-  /** Gather evidence for one update, cached per (image, from, to). */
-  async gather(c: ContainerInfo, from: string, to: string, opts: { force?: boolean } = {}): Promise<EvidenceSource[]> {
+  /** Project homepage from the GitHub API (often the official docs site). */
+  async repoHomepage(repo: string): Promise<string | null> {
+    const res = await this.gh(`/repos/${repo}`);
+    if (!res) return null;
+    const body = (await res.json()) as { homepage?: string | null };
+    return body.homepage && /^https?:\/\//.test(body.homepage) ? body.homepage : null;
+  }
+
+  /** Dedicated upgrade / migration guides in the repository (UPGRADING.md and friends). */
+  async upgradeGuides(repo: string, from: string, to: string): Promise<EvidenceSource[]> {
+    const out: EvidenceSource[] = [];
+    for (const file of ["UPGRADING.md", "UPGRADE.md", "MIGRATION.md", "MIGRATING.md", "BREAKING_CHANGES.md", "docs/UPGRADING.md", "docs/upgrading.md", "docs/upgrade.md", "docs/migration.md"]) {
+      const res = await this.get(`https://raw.githubusercontent.com/${repo}/HEAD/${file}`);
+      if (!res) continue;
+      const text = await res.text();
+      const section = extractChangelogSection(text, from, to) ?? text;
+      out.push({ kind: "upgrade_guide", title: `${repo} ${file}`, url: `https://github.com/${repo}/blob/HEAD/${file}`, text: condense(section, 8000), fetchedAt: new Date().toISOString() });
+      if (out.length >= 2) break;
+    }
+    return out;
+  }
+
+  /** Fetch a documentation page and keep the upgrade-relevant parts. */
+  async docsPage(url: string, title: string): Promise<EvidenceSource | null> {
+    const res = await this.get(url, { Accept: "text/html,text/plain" });
+    if (!res) return null;
+    const type = res.headers.get("content-type") ?? "";
+    if (!/html|text|markdown/.test(type)) return null;
+    const raw = await res.text();
+    const text = condense(/html/.test(type) ? stripHtml(raw) : raw, 5000);
+    if (text.length < 200) return null;
+    // Drop tracking parameters (utm_*, fbclid…) from the final URL.
+    let finalUrl = res.url || url;
+    try {
+      const u = new URL(finalUrl);
+      for (const k of [...u.searchParams.keys()]) if (/^(utm_|fbclid|gclid|ref$|ref_)/i.test(k)) u.searchParams.delete(k);
+      finalUrl = u.toString();
+    } catch {
+      /* keep as is */
+    }
+    return { kind: "docs", title, url: finalUrl, text, fetchedAt: new Date().toISOString() };
+  }
+
+  /**
+   * Ask Gemini (with Google Search grounding) where the official upgrade notes are, then fetch those
+   * pages ourselves. Only the fetched pages become evidence; the model's own words never do.
+   */
+  async webSearch(c: ContainerInfo, repo: string | null, from: string, to: string, search: { key: string; model: string }): Promise<EvidenceSource[]> {
+    const name = c.repository.replace(/^library\//, "");
+    const prompt = `Find the OFFICIAL release notes, changelog, upgrade or migration guide for the software in the Docker image "${name}"${repo ? ` (source: github.com/${repo})` : ""} covering an upgrade from version ${from} to ${to}. Prefer the project's own documentation website and announcements over third-party blogs. Reply with one sentence per source.`;
+    let chunks: Array<{ web?: { uri?: string; title?: string } }> = [];
+    try {
+      const res = await this.fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(search.model)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": search.key },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }] }),
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as any;
+      chunks = body.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+    } catch (e) {
+      log.warn("web search failed", e);
+      return [];
+    }
+    const out: EvidenceSource[] = [];
+    const seen = new Set<string>();
+    for (const ch of chunks.slice(0, 8)) {
+      const uri = ch.web?.uri;
+      if (!uri) continue;
+      // Grounding links are redirects; fetching resolves them to the real page.
+      const page = await this.docsPage(uri, ch.web?.title ?? "web");
+      if (!page) continue;
+      const host = new URL(page.url).hostname;
+      if (seen.has(page.url) || /github\.com$/.test(host) && /\/releases\//.test(page.url)) continue;
+      seen.add(page.url);
+      out.push({ ...page, kind: "web", title: `${host}: ${page.text.split("\n").find((l) => l.trim().length > 10)?.trim().slice(0, 80) ?? host}` });
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  /**
+   * Gather evidence for one update, cached per (image, from, to). Sources in priority order:
+   * release notes and changelogs, upgrade guides, official docs, web search results, Docker Hub.
+   */
+  async gather(c: ContainerInfo, from: string, to: string, opts: { force?: boolean; search?: { key: string; model: string } } = {}): Promise<EvidenceSource[]> {
     const key = `${c.registry}/${c.repository}`;
     if (!opts.force) {
       const cached = getResearch(key, from, to);
       if (cached) return cached;
     }
+    const now = () => new Date().toISOString();
     const evidence: EvidenceSource[] = [];
     const hub = await this.dockerHubDescription(c.image);
     const repo = await this.resolveRepo(c, hub?.text);
     const floating = from === to ? from : undefined;
-    if (c.ociSource) evidence.push({ kind: "label", title: "Image source label", url: c.ociSource, text: `org.opencontainers.image.source=${c.ociSource}${c.ociVersion ? `\norg.opencontainers.image.version=${c.ociVersion}` : ""}` });
+    if (c.ociSource) evidence.push({ kind: "label", title: "Image source label", url: c.ociSource, text: `org.opencontainers.image.source=${c.ociSource}${c.ociVersion ? `\norg.opencontainers.image.version=${c.ociVersion}` : ""}`, fetchedAt: now() });
     if (/(^|\/)postgres$/.test(c.repository)) evidence.push(...(await this.postgresNotes(from, to)));
+    let homepage: string | null = c.ociDocs ?? null;
     if (repo) {
       evidence.push(...(await this.githubReleases(repo, from, to, floating)));
       if (!evidence.some((e) => e.kind === "github_release") && !floating) {
         const cl = await this.changelog(repo, from, to);
         if (cl) evidence.push(cl);
       }
+      if (!floating) evidence.push(...(await this.upgradeGuides(repo, from, to)));
+      homepage ??= await this.repoHomepage(repo);
     }
+    if (homepage && !/github\.com/.test(homepage)) {
+      const page = await this.docsPage(homepage, `Official site: ${new URL(homepage).hostname}`);
+      if (page) evidence.push(page);
+    }
+    if (opts.search) evidence.push(...(await this.webSearch(c, repo, from, to, opts.search)));
     if (hub) evidence.push(hub);
-    if (!evidence.some((e) => e.kind === "github_release" || e.kind === "changelog")) {
+    if (!evidence.some((e) => ["github_release", "changelog", "upgrade_guide", "web", "docs"].includes(e.kind))) {
       evidence.push({ kind: "note", title: "No release notes found", url: "", text: `PatchPilot could not find release notes for ${c.repository} between ${from} and ${to}${repo ? ` (looked in github.com/${repo})` : ""}.` });
     }
-    // Enforce a total budget so prompts stay small.
+    for (const e of evidence) e.fetchedAt ??= now();
+    // Enforce a total budget so prompts stay small (earlier = higher priority).
     let total = 0;
     const trimmed = evidence.filter((e) => (total += e.text.length) <= MAX_TOTAL_CHARS || e.kind === "note");
     putResearch(key, from, to, trimmed);

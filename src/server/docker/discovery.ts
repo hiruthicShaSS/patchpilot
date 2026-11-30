@@ -13,6 +13,7 @@ const L = {
   ociSource: "org.opencontainers.image.source",
   ociVersion: "org.opencontainers.image.version",
   ociUrl: "org.opencontainers.image.url",
+  ociDocs: "org.opencontainers.image.documentation",
 };
 
 const DB_PATTERNS: Array<[RegExp, StatefulKind]> = [
@@ -174,5 +175,6 @@ export function toContainerInfo(c: any, img: any, projectDeps: Map<string, Recor
     stateful: classifyStateful(displayRepo(ref), mounts),
     ociSource: imgLabels[L.ociSource] || imgLabels[L.ociUrl] || undefined,
     ociVersion: imgLabels[L.ociVersion] || undefined,
+    ociDocs: imgLabels[L.ociDocs] || (imgLabels[L.ociUrl] && !/github\.com/.test(imgLabels[L.ociUrl]!) ? imgLabels[L.ociUrl] : undefined),
   };
 }

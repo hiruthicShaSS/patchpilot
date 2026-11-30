@@ -12,7 +12,15 @@ import { STEP_TYPES } from "../shared/types.js";
 import { repoOf, withTag } from "../registry/ref.js";
 import { isMajorJump, parseTag } from "../versions/semver.js";
 
+export interface PlanTarget {
+  container: ContainerInfo;
+  fromTag: string;
+  toTag: string;
+  updateKind: UpdateKind | null;
+}
+
 export interface PlanContext {
+  /** Primary target (the only one for a single-container plan). */
   container: ContainerInfo;
   /** All containers in the same compose project (including `container`). */
   stack: ContainerInfo[];
@@ -20,6 +28,12 @@ export interface PlanContext {
   toTag: string;
   updateKind: UpdateKind | null;
   evidence: EvidenceSource[];
+  /** Stack plans upgrade several services at once; absent = just `container`. */
+  targets?: PlanTarget[];
+}
+
+export function targetsOf(ctx: Omit<PlanContext, "evidence">): PlanTarget[] {
+  return ctx.targets?.length ? ctx.targets : [{ container: ctx.container, fromTag: ctx.fromTag, toTag: ctx.toTag, updateKind: ctx.updateKind }];
 }
 
 export interface GuardResult {
@@ -138,14 +152,20 @@ const norm = (s: string) => s.toLowerCase().replace(/[`*_>#\-\s]+/g, " ").trim()
 
 /** Is this citation backed by gathered evidence? URL must be one we gathered and the excerpt must appear in it. */
 export function citationVerified(cite: { url: string; excerpt: string }, evidence: EvidenceSource[]): boolean {
-  const src = evidence.find((e) => e.url && (cite.url === e.url || cite.url.startsWith(e.url) || e.url.startsWith(cite.url)));
-  if (!src) return false;
+  const clean = (u: string) => u.replace(/[?#].*$/, "").replace(/\/+$/, "");
+  const cu = clean(cite.url);
+  // Every gathered source whose URL matches (exact, or one is a sub-path of the other) is a candidate.
+  const candidates = evidence.filter((e) => e.url && (clean(e.url) === cu || cu.startsWith(clean(e.url) + "/") || clean(e.url).startsWith(cu + "/")));
+  if (!candidates.length) return false;
   const ex = norm(cite.excerpt.replace(/^["'“]|["'”]$/g, "").replace(/…|\.\.\./g, " "));
   if (ex.length < 8) return false;
-  const body = norm(src.text);
   // Accept if a meaningful chunk of the excerpt is verbatim in the source (models trim/punctuate).
-  const probe = ex.slice(0, Math.min(60, ex.length));
-  return body.includes(probe) || body.includes(ex.slice(-Math.min(60, ex.length)));
+  const head = ex.slice(0, Math.min(60, ex.length));
+  const tail = ex.slice(-Math.min(60, ex.length));
+  return candidates.some((src) => {
+    const body = norm(src.text);
+    return body.includes(head) || body.includes(tail);
+  });
 }
 
 export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
@@ -156,13 +176,19 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
   const fixed = (message: string, stepId?: string) => issues.push({ level: "fixed", message, stepId });
 
   const c = ctx.container;
+  const targets = targetsOf(ctx);
+  const multi = targets.length > 1;
+  const tid = (base: string, t: ContainerInfo) => (multi ? `${base}_${(t.service ?? t.name).replace(/[^\w-]/g, "_")}` : base);
+  const targetFor = (name?: string) => targets.find((t) => t.container.name === name);
   const byName = new Map(ctx.stack.map((s) => [s.name, s]));
   const byService = new Map(ctx.stack.filter((s) => s.service).map((s) => [s.service!, s]));
   const resolve = (s: PlanStep) => (s.container && byName.get(s.container)) || (s.service && byService.get(s.service)) || undefined;
   const all = () => [...plan.steps, ...plan.rollback];
 
-  if (!c.project || !c.configFiles.length) {
-    err(`${c.name} is not managed by Docker Compose, so PatchPilot cannot edit and recreate it safely.`);
+  for (const t of targets) {
+    if (!t.container.project || !t.container.configFiles.length) {
+      err(`${t.container.name} is not managed by Docker Compose, so PatchPilot cannot edit and recreate it safely.`);
+    }
   }
 
   // 0. Drop fields that don't belong to a step's type (models like to fill every optional field).
@@ -225,8 +251,9 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
         if (s.image && target) {
           if (repoOf(s.image) !== repoOf(target.image)) err(`edit_compose would switch ${target.service} to a different image (${s.image}).`, s.id);
           const isRollback = plan.rollback.includes(s);
-          const want = isRollback ? withTag(target.image, ctx.fromTag) : withTag(target.image, ctx.toTag);
-          if (target.name === c.name && s.image !== want) {
+          const tt = targetFor(target.name);
+          const want = tt ? withTag(target.image, isRollback ? tt.fromTag : tt.toTag) : s.image;
+          if (tt && s.image !== want) {
             fixed(`Image reference normalised to ${want}.`, s.id);
             s.image = want;
           }
@@ -262,31 +289,35 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
     }
   }
 
-  // 4. Required structure: target service must actually be updated.
-  const isTarget = (s: PlanStep) => s.container === c.name;
-  const tagChanges = ctx.fromTag !== ctx.toTag;
-  if (tagChanges && !plan.steps.some((s) => s.type === "edit_compose" && isTarget(s) && s.image)) {
-    plan.steps.unshift({ id: "g_edit", type: "edit_compose", service: c.service, container: c.name, image: withTag(c.image, ctx.toTag),
-      title: `Set ${c.service ?? c.name} image to ${ctx.toTag}`, why: "The upgrade itself.", verify: DEFAULT_VERIFY.edit_compose!, insertedByGuard: true });
-    fixed("Plan never changed the image tag; added the edit_compose step.", "g_edit");
-  }
-  let recreateIdx = plan.steps.findIndex((s) => s.type === "recreate" && isTarget(s));
-  if (recreateIdx < 0) {
-    plan.steps.push({ id: "g_recreate", type: "recreate", service: c.service, container: c.name, title: `Recreate ${c.service ?? c.name}`,
-      why: "Start the container on the new image.", verify: DEFAULT_VERIFY.recreate!, insertedByGuard: true });
-    recreateIdx = plan.steps.length - 1;
-    fixed("Plan never recreated the container; added a recreate step.", "g_recreate");
-  }
-  if (!plan.steps.slice(0, recreateIdx).some((s) => s.type === "pull" && isTarget(s))) {
-    plan.steps.splice(recreateIdx, 0, { id: "g_pull", type: "pull", service: c.service, container: c.name, title: `Pull the new ${c.repository} image`,
-      why: "Download before stopping anything to keep downtime short.", verify: DEFAULT_VERIFY.pull!, insertedByGuard: true });
-    recreateIdx++;
-    fixed("Added a pull step before recreate.", "g_pull");
-  }
-  if (!plan.steps.slice(recreateIdx + 1).some((s) => (s.type === "wait_healthy" || s.type === "verify_http") && isTarget(s))) {
-    plan.steps.splice(recreateIdx + 1, 0, { id: "g_wait", type: "wait_healthy", service: c.service, container: c.name, timeoutSec: plan.healthCheck?.timeoutSec ?? 120,
-      title: `Wait for ${c.name} to be healthy`, why: "Every change needs a check that it worked.", verify: DEFAULT_VERIFY.wait_healthy!, insertedByGuard: true });
-    fixed("Added a health wait after recreate.", "g_wait");
+  // 4. Required structure: every target service must actually be updated, pulled, recreated and checked.
+  for (const t of targets) {
+    const tc = t.container;
+    const isTarget = (s: PlanStep) => s.container === tc.name;
+    if (t.fromTag !== t.toTag && !plan.steps.some((s) => s.type === "edit_compose" && isTarget(s) && s.image)) {
+      const firstForTarget = plan.steps.findIndex(isTarget);
+      plan.steps.splice(firstForTarget < 0 ? plan.steps.length : firstForTarget, 0, { id: tid("g_edit", tc), type: "edit_compose", service: tc.service, container: tc.name, image: withTag(tc.image, t.toTag),
+        title: `Set ${tc.service ?? tc.name} image to ${t.toTag}`, why: "The upgrade itself.", verify: DEFAULT_VERIFY.edit_compose!, insertedByGuard: true });
+      fixed(`Plan never changed ${tc.service ?? tc.name}'s image tag; added the edit_compose step.`, tid("g_edit", tc));
+    }
+    let recreateIdx = plan.steps.findIndex((s) => s.type === "recreate" && isTarget(s));
+    if (recreateIdx < 0) {
+      const lastForTarget = plan.steps.map(isTarget).lastIndexOf(true);
+      recreateIdx = lastForTarget < 0 ? plan.steps.length : lastForTarget + 1;
+      plan.steps.splice(recreateIdx, 0, { id: tid("g_recreate", tc), type: "recreate", service: tc.service, container: tc.name, title: `Recreate ${tc.service ?? tc.name}`,
+        why: "Start the container on the new image.", verify: DEFAULT_VERIFY.recreate!, insertedByGuard: true });
+      fixed(`Plan never recreated ${tc.name}; added a recreate step.`, tid("g_recreate", tc));
+    }
+    if (!plan.steps.slice(0, recreateIdx).some((s) => s.type === "pull" && isTarget(s))) {
+      plan.steps.splice(recreateIdx, 0, { id: tid("g_pull", tc), type: "pull", service: tc.service, container: tc.name, title: `Pull the new ${tc.repository} image`,
+        why: "Download before stopping anything to keep downtime short.", verify: DEFAULT_VERIFY.pull!, insertedByGuard: true });
+      recreateIdx++;
+      fixed(`Added a pull step before recreating ${tc.name}.`, tid("g_pull", tc));
+    }
+    if (!plan.steps.slice(recreateIdx + 1).some((s) => (s.type === "wait_healthy" || s.type === "verify_http") && isTarget(s))) {
+      plan.steps.splice(recreateIdx + 1, 0, { id: tid("g_wait", tc), type: "wait_healthy", service: tc.service, container: tc.name, timeoutSec: plan.healthCheck?.timeoutSec ?? 120,
+        title: `Wait for ${tc.name} to be healthy`, why: "Every change needs a check that it worked.", verify: DEFAULT_VERIFY.wait_healthy!, insertedByGuard: true });
+      fixed(`Added a health wait after recreating ${tc.name}.`, tid("g_wait", tc));
+    }
   }
 
   // 5. Backup before any data-affecting step.
@@ -317,42 +348,48 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
     }
   }
 
-  // 6. Database major version jumps.
-  const dbKind = c.stateful.kind && DB_KINDS.has(c.stateful.kind) ? c.stateful.kind : null;
-  if (dbKind && tagChanges && isMajorJump(ctx.fromTag, ctx.toTag)) {
-    plan.risk = maxRisk(plan.risk, "manual_steps");
-    const hasDump = plan.steps.some((s) => s.type === "backup" && s.container === c.name && s.backupKind !== "volume");
-    if (!hasDump) {
-      const bk = backupKindFor(c)!;
-      const first = Math.max(0, plan.steps.findIndex((s) => s.container === c.name && s.type !== "backup" && s.type !== "pull"));
-      plan.steps.splice(first, 0, { id: "g_dump", type: "backup", backupKind: bk, container: c.name, service: c.service,
-        title: `Dump all ${bk} data from ${c.name}`, why: "Major database versions need a dump and restore.", verify: DEFAULT_VERIFY.backup!, insertedByGuard: true });
-      fixed("Database major upgrade: inserted a logical dump.", "g_dump");
-    }
-    if (dbKind === "postgres" && !plan.steps.some((s) => s.type === "edit_compose" && s.volumeSwap && isTarget(s))) {
-      err("PostgreSQL major upgrade must move to a NEW data volume (volumeSwap) and restore the dump; reusing the old data directory will not start.");
-    }
-    if (!plan.steps.some((s) => (s.type === "restore" || s.type === "exec") && isTarget(s)) && dbKind === "postgres") {
-      err("PostgreSQL major upgrade has no step that restores the dump into the new version.");
-    }
-  }
+  for (const t of targets) {
+    const tc = t.container;
+    const isTarget = (s: PlanStep) => s.container === tc.name;
+    const tagChanges = t.fromTag !== t.toTag;
 
-  // 6b. Known trap: official postgres images >= 18 moved PGDATA to /var/lib/postgresql/<major>/docker.
-  // A volume still mounted at /var/lib/postgresql/data would silently stop holding the data.
-  if (dbKind === "postgres" && tagChanges) {
-    const fromMajor = parseTag(ctx.fromTag)?.nums[0] ?? 0;
-    const toMajor = parseTag(ctx.toTag)?.nums[0] ?? 0;
-    const oldStyleMount = c.mounts.some((m) => m.destination.replace(/\/$/, "") === "/var/lib/postgresql/data");
-    const edit = plan.steps.find((s) => s.type === "edit_compose" && isTarget(s) && s.image);
-    if (fromMajor < 18 && toMajor >= 18 && oldStyleMount && edit && !edit.envSet?.some((e) => e.name === "PGDATA")) {
-      edit.envSet = [...(edit.envSet ?? []), { name: "PGDATA", value: "/var/lib/postgresql/data" }];
-      fixed("PostgreSQL 18+ images store data under /var/lib/postgresql/<major>/docker; pinned PGDATA to the mounted /var/lib/postgresql/data so the volume keeps holding the data.", edit.id);
+    // 6. Database major version jumps.
+    const dbKind = tc.stateful.kind && DB_KINDS.has(tc.stateful.kind) ? tc.stateful.kind : null;
+    if (dbKind && tagChanges && isMajorJump(t.fromTag, t.toTag)) {
+      plan.risk = maxRisk(plan.risk, "manual_steps");
+      const hasDump = plan.steps.some((s) => s.type === "backup" && s.container === tc.name && s.backupKind !== "volume");
+      if (!hasDump) {
+        const bk = backupKindFor(tc)!;
+        const first = Math.max(0, plan.steps.findIndex((s) => s.container === tc.name && s.type !== "backup" && s.type !== "pull"));
+        plan.steps.splice(first, 0, { id: tid("g_dump", tc), type: "backup", backupKind: bk, container: tc.name, service: tc.service,
+          title: `Dump all ${bk} data from ${tc.name}`, why: "Major database versions need a dump and restore.", verify: DEFAULT_VERIFY.backup!, insertedByGuard: true });
+        fixed(`Database major upgrade of ${tc.name}: inserted a logical dump.`, tid("g_dump", tc));
+      }
+      if (dbKind === "postgres" && !plan.steps.some((s) => s.type === "edit_compose" && s.volumeSwap && isTarget(s))) {
+        err(`PostgreSQL major upgrade of ${tc.name} must move to a NEW data volume (volumeSwap) and restore the dump; reusing the old data directory will not start.`);
+      }
+      if (!plan.steps.some((s) => (s.type === "restore" || s.type === "exec") && isTarget(s)) && dbKind === "postgres") {
+        err(`PostgreSQL major upgrade of ${tc.name} has no step that restores the dump into the new version.`);
+      }
     }
-  }
 
-  // 7. Risk floor from the setup.
-  if (c.stateful.kind) plan.risk = maxRisk(plan.risk, "needs_backup");
-  if (ctx.updateKind === "major") plan.risk = maxRisk(plan.risk, "needs_backup");
+    // 6b. Known trap: official postgres images >= 18 moved PGDATA to /var/lib/postgresql/<major>/docker.
+    // A volume still mounted at /var/lib/postgresql/data would silently stop holding the data.
+    if (dbKind === "postgres" && tagChanges) {
+      const fromMajor = parseTag(t.fromTag)?.nums[0] ?? 0;
+      const toMajor = parseTag(t.toTag)?.nums[0] ?? 0;
+      const oldStyleMount = tc.mounts.some((m) => m.destination.replace(/\/$/, "") === "/var/lib/postgresql/data");
+      const edit = plan.steps.find((s) => s.type === "edit_compose" && isTarget(s) && s.image);
+      if (fromMajor < 18 && toMajor >= 18 && oldStyleMount && edit && !edit.envSet?.some((e) => e.name === "PGDATA")) {
+        edit.envSet = [...(edit.envSet ?? []), { name: "PGDATA", value: "/var/lib/postgresql/data" }];
+        fixed("PostgreSQL 18+ images store data under /var/lib/postgresql/<major>/docker; pinned PGDATA to the mounted /var/lib/postgresql/data so the volume keeps holding the data.", edit.id);
+      }
+    }
+
+    // 7. Risk floor from the setup.
+    if (tc.stateful.kind) plan.risk = maxRisk(plan.risk, "needs_backup");
+    if (t.updateKind === "major") plan.risk = maxRisk(plan.risk, "needs_backup");
+  }
   if (plan.steps.some((s) => s.type === "exec")) plan.risk = maxRisk(plan.risk, "manual_steps");
 
   // 8. Citations must come from the evidence.
@@ -366,12 +403,12 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
 
   // 9. Rollback and health check.
   if (!plan.rollback.length) {
-    plan.rollback = [
-      { id: "r1", type: "edit_compose", service: c.service, container: c.name, image: withTag(c.image, ctx.fromTag),
-        title: `Restore ${c.service ?? c.name} to ${ctx.fromTag}`, why: "Return to the version that was running.", verify: DEFAULT_VERIFY.edit_compose!, insertedByGuard: true },
-      { id: "r2", type: "recreate", service: c.service, container: c.name, title: `Recreate ${c.name} on the old image`,
+    plan.rollback = targets.flatMap((t, i) => [
+      { id: `r${i * 2 + 1}`, type: "edit_compose" as const, service: t.container.service, container: t.container.name, image: withTag(t.container.image, t.fromTag),
+        title: `Restore ${t.container.service ?? t.container.name} to ${t.fromTag}`, why: "Return to the version that was running.", verify: DEFAULT_VERIFY.edit_compose!, insertedByGuard: true },
+      { id: `r${i * 2 + 2}`, type: "recreate" as const, service: t.container.service, container: t.container.name, title: `Recreate ${t.container.name} on the old image`,
         why: "Start the old version.", verify: DEFAULT_VERIFY.recreate!, insertedByGuard: true },
-    ];
+    ]);
     fixed("Plan had no rollback; added the standard tag-revert rollback.");
   }
   if (!plan.healthCheck) plan.healthCheck = { type: "container_health", timeoutSec: 120 };
@@ -381,9 +418,10 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
   }
 
   // 10. Size limit.
-  if (plan.steps.length > 40) err("Plan has more than 40 steps; refusing to run something that large automatically.");
+  const maxSteps = 40 + 15 * (targets.length - 1);
+  if (plan.steps.length > maxSteps) err(`Plan has more than ${maxSteps} steps; refusing to run something that large automatically.`);
 
-  plan.targetTag = ctx.toTag;
+  plan.targetTag = multi ? targets.map((t) => `${t.container.service ?? t.container.name}:${t.toTag}`).join(", ") : ctx.toTag;
   const blocked = issues.some((i) => i.level === "error") || plan.risk === "blocked";
   return { plan, issues, blocked };
 }

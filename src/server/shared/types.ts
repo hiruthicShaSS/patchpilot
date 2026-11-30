@@ -39,6 +39,8 @@ export interface ContainerInfo {
   stateful: { kind: StatefulKind | null; reasons: string[] };
   ociSource?: string;
   ociVersion?: string;
+  /** org.opencontainers.image.documentation, if the image declares it. */
+  ociDocs?: string;
 }
 
 export type UpdateKind = "digest" | "patch" | "minor" | "major";
@@ -152,15 +154,31 @@ export interface GuardIssue {
 }
 
 export interface EvidenceSource {
-  kind: "github_release" | "changelog" | "dockerhub" | "label" | "note";
+  kind: "github_release" | "changelog" | "upgrade_guide" | "docs" | "web" | "dockerhub" | "label" | "note";
   title: string;
   url: string;
   text: string;
+  /** When PatchPilot fetched it (research is cached per image and version pair). */
+  fetchedAt?: string;
+}
+
+export interface PlanTargetInfo {
+  containerName: string;
+  service?: string;
+  repository: string;
+  fromTag: string;
+  toTag: string;
+  kind: UpdateKind | null;
 }
 
 export interface PlanRecord {
   id: number;
   hostId: number;
+  /** "container": one service. "stack": several services of a compose project upgraded together. */
+  scope: "container" | "stack";
+  targets?: PlanTargetInfo[];
+  /** When the LLM last produced this plan (plans are cached until you refresh them). */
+  plannedAt?: string;
   containerName: string;
   project?: string;
   service?: string;

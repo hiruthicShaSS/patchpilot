@@ -4,7 +4,7 @@ import os from "node:os";
 import { appendRunLog, createRun, getPlan, getRun, getRunLogs, getRunState, maxRunLogSeq, updatePlan, updateRun } from "./db.js";
 import type { RunEvent, RunLogLine, RunRecord, StepStatus } from "./shared/types.js";
 import { Executor, emptyState, type RunState } from "./exec/executor.js";
-import { findContainer, getAnswers } from "./plan/planner.js";
+import { getAnswers, resolvePlanContainers } from "./plan/planner.js";
 import { getHostById, getSettings } from "./settings.js";
 import type { Host } from "./host/host.js";
 import { config } from "./config.js";
@@ -58,10 +58,10 @@ async function makeExecutor(runId: number, planId: number, hostId: number, state
   const rec = getPlan(planId)!;
   const { rec: hostRec, host } = getHostById(hostId);
   const settings = getSettings(hostRec.accountId);
-  const found = findContainer(hostId, rec.containerName);
-  if (!found) throw new Error("Container not found in the latest scan; rescan first.");
+  const found = resolvePlanContainers(rec);
+  if (!found) throw new Error("A container in this plan is not in the latest scan; rescan first.");
   const ex = new Executor({
-    host, runId, plan: rec.plan!, container: found.container, stack: found.stack, answers: getAnswers(planId),
+    host, runId, plan: rec.plan!, container: found.container, stack: found.stack, targets: found.targets, answers: getAnswers(planId),
     backupDir: host.backupDir ?? settings.backupDir, helperImage: await helperImage(host), composeCommand: settings.composeCommand,
     log: makeLogger(runId), setStep, saveState: (s) => updateRun(runId, { state: s }), state,
   });
@@ -78,9 +78,13 @@ export function approveAndRun(planId: number, opts: ApproveOptions): RunRecord {
   const plan = rec.plan;
   if (plan.steps.some((s) => s.type === "exec") && !opts.acknowledgeExec) throw new Error("This plan runs commands inside containers; confirm you reviewed them.");
   if (plan.risk === "manual_steps" && !opts.acknowledgeManual) throw new Error("This plan has manual-risk steps; confirm you reviewed them.");
-  const found = findContainer(hostId, rec.containerName);
-  if (!found) throw new Error("Container no longer exists; rescan first.");
-  if (found.container.tag !== rec.fromTag) throw new Error(`Container now runs ${found.container.tag}, not ${rec.fromTag}; re-plan.`);
+  const found = resolvePlanContainers(rec);
+  if (!found) throw new Error("A container in this plan no longer exists; rescan first.");
+  const expected = rec.scope === "stack" ? (rec.targets ?? []).map((t) => [t.containerName, t.fromTag] as const) : [[rec.containerName, rec.fromTag] as const];
+  for (const [name, from] of expected) {
+    const now = found.targets.find((c) => c.name === name)?.tag;
+    if (now !== from) throw new Error(`${name} now runs ${now}, not ${from}; refresh the plan.`);
+  }
   getHostById(hostId); // throws if the host (agent) is offline
 
   const stepStatus: Record<string, StepStatus> = Object.fromEntries(plan.steps.map((s) => [s.id, "pending" as StepStatus]));
@@ -112,12 +116,12 @@ async function execute(runId: number, planId: number, hostId: number, stepStatus
   }
   const { ex, accountId, found, rec } = ctx;
   const logLine = makeLogger(runId);
-  const what = `${rec.containerName} ${rec.fromTag} → ${rec.toTag}`;
+  const what = rec.scope === "stack" ? `stack ${rec.containerName}: ${(rec.targets ?? []).map((t) => `${t.service ?? t.containerName} ${t.fromTag} → ${t.toTag}`).join(", ")}` : `${rec.containerName} ${rec.fromTag} → ${rec.toTag}`;
   try {
     await ex.run();
     updateRun(runId, { status: "succeeded", finished: true, state: ex.state });
     emit(runId, { type: "run", status: "succeeded" });
-    void notify(accountId, `✅ ${rec.containerName} upgraded to ${rec.toTag}`, `PatchPilot run #${runId} succeeded.`);
+    void notify(accountId, rec.scope === "stack" ? `✅ ${rec.containerName}: ${(rec.targets ?? []).length} services upgraded` : `✅ ${rec.containerName} upgraded to ${rec.toTag}`, `PatchPilot run #${runId} succeeded.`);
     void learn(accountId, found.container, `Run #${runId} SUCCEEDED: ${what}.\nSteps: ${rec.plan!.steps.map((s) => `${s.type}: ${s.title}`).join("; ")}`);
   } catch (e) {
     const msg = (e as Error).message;

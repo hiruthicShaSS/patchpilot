@@ -49,6 +49,8 @@ export interface ExecutorDeps {
   /** Target container and the rest of its compose project, from the latest scan. */
   container: ContainerInfo;
   stack: ContainerInfo[];
+  /** Services being upgraded (stack plans have several); defaults to [container]. */
+  targets?: ContainerInfo[];
   answers: Record<string, string>;
   backupDir: string;
   helperImage: string;
@@ -181,18 +183,17 @@ export class Executor {
       }
       this.d.saveState(this.state);
     }
-    // Final health check from the plan (skipped when the last step already verified the target).
+    // Final health check from the plan (skipped when the last step already verified a single target).
     const hc = this.d.plan.healthCheck;
+    const targets = this.d.targets?.length ? this.d.targets : [this.d.container];
     const lastStep = this.d.plan.steps.at(-1);
-    const alreadyChecked = lastStep && (lastStep.type === "wait_healthy" || lastStep.type === "verify_http") && this.target(lastStep).name === this.d.container.name && (hc.type !== "http" || lastStep.type === "verify_http");
-    if (alreadyChecked) {
-      this.info("All steps completed and the service is healthy.");
-      return;
+    const alreadyChecked = targets.length === 1 && lastStep && (lastStep.type === "wait_healthy" || lastStep.type === "verify_http") && this.target(lastStep).name === this.d.container.name && (hc.type !== "http" || lastStep.type === "verify_http");
+    if (!alreadyChecked) {
+      this.info(`Final health check (${hc.type}${targets.length > 1 ? `, ${targets.length} services` : ""})`);
+      if (hc.type === "http" && hc.url) await this.verifyHttp(this.d.container, hc.url, hc.expectStatus ?? 200, hc.timeoutSec, "health");
+      for (const t of targets) await this.waitHealthy(t, hc.timeoutSec, "health");
     }
-    this.info(`Final health check (${hc.type})`);
-    if (hc.type === "http" && hc.url) await this.verifyHttp(this.d.container, hc.url, hc.expectStatus ?? 200, hc.timeoutSec, "health");
-    else await this.waitHealthy(this.d.container, hc.timeoutSec, "health");
-    this.info("All steps completed and the service is healthy.");
+    this.info(targets.length > 1 ? `All steps completed and all ${targets.length} services are healthy.` : "All steps completed and the service is healthy.");
   }
 
   async runStep(s: PlanStep): Promise<void> {

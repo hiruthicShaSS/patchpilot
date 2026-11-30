@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, ListFilter, Play, RefreshCw, Search, Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, Layers, ListFilter, Play, RefreshCw, Search, Sparkles } from "lucide-react";
 import { VersionPicker } from "../VersionPicker";
+import { StackPlanner } from "../StackPlanner";
+
+const STANDALONE = "(standalone containers)";
 import { api, type ScanContainer, type ScanResponse } from "../api";
 import { Badge, Button, Card, Empty, RiskBadge, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { useSession } from "../session";
@@ -41,7 +44,11 @@ function PlanButton({ c, busy, onPlan }: { c: ScanContainer; busy: boolean; onPl
     const label = c.plan.status === "draft" ? "Planning…" : c.plan.status === "needs_answers" ? "Answer questions" : c.plan.status === "approved" ? "View run" : "View plan";
     return (
       <Link to={`/plans/${c.plan.id}`}>
-        <Button size="sm" variant={c.plan.status === "needs_answers" ? "primary" : "secondary"} icon={c.plan.status === "draft" ? <Spinner /> : undefined}>{label}</Button>
+        <Button size="sm" variant={c.plan.status === "needs_answers" ? "primary" : "secondary"} icon={c.plan.status === "draft" ? <Spinner /> : undefined}
+          title={c.plan.plannedAt ? `Cached plan from ${new Date(c.plan.plannedAt).toLocaleString()}. Open it to refresh.` : undefined}>
+          {label}
+          {c.plan.plannedAt && c.plan.status !== "draft" && <span className="text-xs font-normal text-muted">· {timeAgo(c.plan.plannedAt)}</span>}
+        </Button>
       </Link>
     );
   }
@@ -76,6 +83,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
   const [q, setQ] = useState("");
   const [planning, setPlanning] = useState<string | null>(null);
   const [picker, setPicker] = useState<ScanContainer | null>(null);
+  const [stackFor, setStackFor] = useState<string | null>(null);
   const [keySet, setKeySet] = useState(true);
   const nav = useNavigate();
 
@@ -109,7 +117,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
     });
     const groups = new Map<string, ScanContainer[]>();
     for (const c of list) {
-      const k = c.project ?? "(standalone containers)";
+      const k = c.project ?? STANDALONE;
       groups.set(k, [...(groups.get(k) ?? []), c]);
     }
     const order = (cs: ScanContainer[]) => -cs.filter((c) => c.update.status === "update").length;
@@ -222,6 +230,20 @@ function HostDashboard({ hostId }: { hostId: number }) {
                 <h2 className="text-sm font-semibold">{project}</h2>
                 {cs[0]?.workingDir && <span className="truncate font-mono text-xs text-muted">{cs[0].workingDir}</span>}
                 <span className="ml-auto text-xs text-muted">{cs.length} container{cs.length > 1 ? "s" : ""}</span>
+                {data.stackPlans?.[project] ? (
+                  <Link to={`/plans/${data.stackPlans[project].id}`}>
+                    <Button size="sm" variant="secondary" icon={<Layers className="size-3.5" />}>
+                      Stack plan
+                      {data.stackPlans[project].plannedAt && <span className="text-xs font-normal text-muted">· {timeAgo(data.stackPlans[project].plannedAt)}</span>}
+                    </Button>
+                  </Link>
+                ) : null}
+                {project !== STANDALONE && (data.scan?.containers ?? []).filter((c) => c.project === project && c.update.status === "update").length >= 2 && (
+                  <Button size="sm" variant={data.stackPlans?.[project] ? "ghost" : "secondary"} icon={<Layers className="size-3.5" />}
+                    onClick={() => setStackFor(project)} title="Plan every update in this stack together">
+                    {data.stackPlans?.[project] ? "New stack plan" : `Plan whole stack (${(data.scan?.containers ?? []).filter((c) => c.project === project && c.update.status === "update").length})`}
+                  </Button>
+                )}
               </header>
               <div className="divide-y divide-line">
                 {cs.map((c) => {
@@ -254,6 +276,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
           ))}
         </div>
       )}
+      {stackFor && <StackPlanner hostId={hostId} project={stackFor} containers={(data?.scan?.containers ?? []).filter((c) => c.project === stackFor)} onClose={() => setStackFor(null)} />}
       {picker && <VersionPicker hostId={hostId} container={picker.name} repository={picker.repository} onClose={() => setPicker(null)} />}
     </div>
   );

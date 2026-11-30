@@ -158,3 +158,43 @@ describe("citations", () => {
     expect(r.plan.risk).toBe("needs_backup");
   });
 });
+
+describe("stack plans", () => {
+  it("requires edit, pull, recreate and a health check for every target, and a rollback for each", () => {
+    const ctx: PlanContext = {
+      container: db, stack: [db, web], fromTag: "16.2-alpine", toTag: "16.4-alpine", updateKind: "minor", evidence: [],
+      targets: [
+        { container: db, fromTag: "16.2-alpine", toTag: "16.4-alpine", updateKind: "minor" },
+        { container: web, fromTag: "v1.10.0", toTag: "v1.10.4", updateKind: "patch" },
+      ],
+    };
+    // The model only handled the database.
+    const p = basePlan({
+      targetTag: "16.4-alpine",
+      steps: [step({ id: "s1", type: "edit_compose", service: "db", image: "postgres:16.4-alpine" }), step({ id: "s2", type: "recreate", service: "db" })],
+      rollback: [],
+    });
+    const r = guardPlan(p, ctx);
+    expect(r.blocked).toBe(false);
+    const forWeb = r.plan.steps.filter((s) => s.container === "demo-web-1").map((s) => s.type);
+    expect(forWeb).toEqual(["edit_compose", "pull", "recreate", "wait_healthy"]);
+    expect(r.plan.steps.find((s) => s.container === "demo-web-1" && s.type === "edit_compose")!.image).toBe("traefik/whoami:v1.10.4");
+    // Backups of the database come before its recreate.
+    const types = r.plan.steps.map((s) => `${s.container}:${s.type}`);
+    expect(types.indexOf("demo-db-1:backup")).toBeLessThan(types.indexOf("demo-db-1:recreate"));
+    expect(r.plan.rollback.filter((s) => s.type === "edit_compose").map((s) => s.image)).toEqual(["postgres:16.2-alpine", "traefik/whoami:v1.10.0"]);
+    expect(new Set(r.plan.steps.map((s) => s.id)).size).toBe(r.plan.steps.length);
+  });
+});
+
+describe("citations across overlapping URLs", () => {
+  it("checks the exact page even when a parent URL was gathered first", () => {
+    const ev = [
+      { kind: "docs" as const, title: "home", url: "https://redis.io/", text: "Redis home page" },
+      { kind: "web" as const, title: "notes", url: "https://redis.io/docs/7-4/", text: "- #13108 Lua: LRU eviction for scripts generated with EVAL." },
+    ];
+    expect(citationVerified({ url: "https://redis.io/docs/7-4/", excerpt: "#13108 Lua: LRU eviction for scripts generated with EVAL." }, ev)).toBe(true);
+    expect(citationVerified({ url: "https://redis.io/docs/7-4/?utm_source=x", excerpt: "#13108 Lua: LRU eviction for scripts generated with EVAL." }, ev)).toBe(true);
+    expect(citationVerified({ url: "https://redis.io/docs/7-4/", excerpt: "Something that is not in the notes at all" }, ev)).toBe(false);
+  });
+});

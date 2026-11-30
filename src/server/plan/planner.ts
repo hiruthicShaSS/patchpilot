@@ -1,11 +1,11 @@
-import type { ContainerInfo, GuardIssue, PlanRecord, UpgradePlan } from "../shared/types.js";
-import { createPlan, getPlan, getPlanInternals, latestScan, updatePlan } from "../db.js";
+import type { ContainerInfo, EvidenceSource, GuardIssue, PlanRecord, PlanTargetInfo, UpgradePlan } from "../shared/types.js";
+import { createPlan, getPlan, getPlanInternals, latestPlanFor, latestScan, updatePlan } from "../db.js";
 import { decrypt, encrypt } from "../crypto.js";
 import { Researcher } from "../research/research.js";
 import { generateJson } from "../llm/gemini.js";
 import { PLANNER_SYSTEM, REVIEWER_SYSTEM, plannerPrompt, reviewerPrompt, type AnswerContext } from "../llm/prompts.js";
 import { planJsonSchema, planZ, reviewJsonSchema, reviewZ } from "../llm/schema.js";
-import { guardPlan, maxRisk, type PlanContext } from "./guards.js";
+import { guardPlan, maxRisk, targetsOf, type PlanContext, type PlanTarget } from "./guards.js";
 import { getApiKey, getSettings } from "../settings.js";
 import { getHostRecord } from "../db.js";
 import { learn, relevantMemories, rememberAnswers } from "../memory.js";
@@ -26,7 +26,7 @@ export function findContainer(hostId: number, name: string): { container: Contai
 }
 
 /** Start planning an update. Returns immediately; the plan record is filled in the background. */
-export async function startPlan(hostId: number, containerName: string, toTag?: string): Promise<PlanRecord> {
+export async function startPlan(hostId: number, containerName: string, toTag?: string, force = false): Promise<PlanRecord> {
   const found = findContainer(hostId, containerName);
   if (!found) throw new Error(`Container ${containerName} not found in the latest scan. Run a scan first.`);
   const { container, stack } = found;
@@ -34,8 +34,49 @@ export async function startPlan(hostId: number, containerName: string, toTag?: s
   if (!target) throw new Error(`${containerName} has no known update.`);
   // Any newer version the user picked is allowed, but only real, same-format tags from the registry.
   const updateKind = await validateTarget(container, target);
+  if (!force) {
+    const cached = latestPlanFor(hostId, containerName, target);
+    if (cached && cached.scope !== "stack" && cached.fromTag === container.tag && cached.status !== "approved") return cached;
+  }
   const ctx: Omit<PlanContext, "evidence"> = { container, stack, fromTag: container.tag, toTag: target, updateKind };
   const id = createPlan({ hostId, containerName, project: container.project, service: container.service, fromTag: container.tag, toTag: target, context: ctx });
+  void runPlanning(id);
+  return getPlan(id)!;
+}
+
+/**
+ * Plan several services of one compose project together. `selections` picks containers and target
+ * versions; by default every container in the project with an update, at its suggested version.
+ */
+export async function startStackPlan(hostId: number, project: string, selections?: Array<{ container: string; toTag?: string }>, force = false): Promise<PlanRecord> {
+  const scan = latestScan(hostId);
+  const stack = scan?.containers.filter((c) => c.project === project) ?? [];
+  if (!stack.length) throw new Error(`Stack ${project} not found in the latest scan. Run a scan first.`);
+  const picks = selections?.length
+    ? selections
+    : stack.filter((c) => c.update.status === "update" && c.update.targetTag).map((c) => ({ container: c.name, toTag: c.update.targetTag }));
+  if (!picks.length) throw new Error(`Nothing in ${project} has an update.`);
+  const targets: PlanTarget[] = [];
+  for (const p of picks) {
+    const c = stack.find((x) => x.name === p.container);
+    if (!c) throw new Error(`${p.container} is not part of ${project}.`);
+    const to = p.toTag ?? c.update.targetTag;
+    if (!to) throw new Error(`${c.name} has no known update; pick a version.`);
+    targets.push({ container: c, fromTag: c.tag, toTag: to, updateKind: await validateTarget(c, to) });
+  }
+  if (targets.length === 1) return startPlan(hostId, targets[0]!.container.name, targets[0]!.toTag, force);
+  // Plan dependencies (databases, caches) first so the model sees them in a sensible order.
+  targets.sort((a, b) => Number(Boolean(b.container.stateful.kind && b.container.stateful.kind !== "volume")) - Number(Boolean(a.container.stateful.kind && a.container.stateful.kind !== "volume")));
+  const primary = targets[0]!;
+  const ctx: Omit<PlanContext, "evidence"> = { container: primary.container, stack, fromTag: primary.fromTag, toTag: primary.toTag, updateKind: primary.updateKind, targets };
+  const sig = (f: (t: PlanTarget) => string) => targets.map((t) => `${t.container.service ?? t.container.name}:${f(t)}`).sort().join(",");
+  // Plans are cached: the same stack, versions and running tags reuse the existing plan.
+  if (!force) {
+    const cached = latestPlanFor(hostId, project, sig((t) => t.toTag));
+    if (cached && cached.scope === "stack" && cached.fromTag === sig((t) => t.fromTag) && cached.status !== "approved") return cached;
+  }
+  const info: PlanTargetInfo[] = targets.map((t) => ({ containerName: t.container.name, service: t.container.service, repository: t.container.repository, fromTag: t.fromTag, toTag: t.toTag, kind: t.updateKind }));
+  const id = createPlan({ hostId, containerName: project, project, fromTag: sig((t) => t.fromTag), toTag: sig((t) => t.toTag), context: ctx, scope: "stack", targets: info });
   void runPlanning(id);
   return getPlan(id)!;
 }
@@ -67,7 +108,24 @@ export function getAnswers(id: number): Record<string, string> {
   return internals?.answersEnc ? JSON.parse(decrypt(internals.answersEnc)) : {};
 }
 
-export async function runPlanning(id: number): Promise<void> {
+/** Release notes for every target, sharing one prompt budget. */
+async function gatherEvidence(base: Omit<PlanContext, "evidence">, opts: { force?: boolean; search?: { key: string; model: string } }): Promise<EvidenceSource[]> {
+  const targets = targetsOf(base);
+  const budget = Math.floor(90_000 / targets.length);
+  const out: EvidenceSource[] = [];
+  for (const t of targets) {
+    const ev = await researcher.gather(t.container, t.fromTag, t.toTag, opts);
+    let used = 0;
+    for (const e of ev) {
+      if (used + e.text.length > budget && e.kind !== "note") continue;
+      used += e.text.length;
+      out.push(targets.length > 1 ? { ...e, title: `[${t.container.service ?? t.container.name}] ${e.title}` } : e);
+    }
+  }
+  return out;
+}
+
+export async function runPlanning(id: number, opts: { refresh?: boolean } = {}): Promise<void> {
   if (inFlight.has(id)) return;
   inFlight.add(id);
   try {
@@ -75,15 +133,18 @@ export async function runPlanning(id: number): Promise<void> {
     const internals = getPlanInternals(id)!;
     const base = internals.context as Omit<PlanContext, "evidence">;
     updatePlan(id, { error: null });
-    phases.set(id, "research");
-    const evidence = rec.evidence.length ? rec.evidence : await researcher.gather(base.container, base.fromTag, base.toTag);
-    updatePlan(id, { evidence });
-    const ctx: PlanContext = { ...base, evidence };
     const accountId = getHostRecord(rec.hostId)?.accountId;
     if (!accountId) throw new Error("Host no longer exists");
     const settings = getSettings(accountId);
     const key = getApiKey(accountId)?.key;
     if (!key) throw new Error("No Gemini API key configured. Add one in Settings.");
+    phases.set(id, "research");
+    // Release notes are cached per image and version pair; "Refresh" re-fetches everything.
+    const evidence = rec.evidence.length && !opts.refresh
+      ? rec.evidence
+      : await gatherEvidence(base, { force: opts.refresh, search: { key, model: settings.fastModel } });
+    updatePlan(id, { evidence });
+    const ctx: PlanContext = { ...base, evidence };
     const user = {
       aboutYou: settings.aboutYou,
       memories: settings.learning ? relevantMemories(accountId, base.container).map((m) => `(${m.scope}) ${m.text}`) : [],
@@ -132,6 +193,7 @@ export async function runPlanning(id: number): Promise<void> {
       review: { verdict: review.verdict, issues: review.issues.map((i) => `${i.severity}: [${i.check}] ${i.detail}`) },
       status,
       model,
+      planned: true,
     });
   } catch (e) {
     log.error(`Planning ${id} failed`, e);
@@ -159,4 +221,19 @@ Their reason: ${reason.trim()}
 Plan summary: ${rec.plan?.summary ?? ""}
 Steps: ${(rec.plan?.steps ?? []).map((s) => `${s.type}: ${s.title}`).join("; ")}`);
   }
+}
+
+/**
+ * The containers a plan acts on, looked up fresh from the latest scan (container IDs change on
+ * recreate). `targets` are the services being upgraded; `container` is the primary one.
+ */
+export function resolvePlanContainers(rec: PlanRecord): { container: ContainerInfo & { update?: any }; stack: ContainerInfo[]; targets: Array<ContainerInfo & { update?: any }> } | null {
+  const scan = latestScan(rec.hostId);
+  if (!scan) return null;
+  const names = rec.scope === "stack" ? (rec.targets ?? []).map((t) => t.containerName) : [rec.containerName];
+  const targets = names.map((n) => scan.containers.find((c) => c.name === n)).filter(Boolean) as Array<ContainerInfo & { update?: any }>;
+  if (targets.length !== names.length || !targets.length) return null;
+  const container = targets[0]!;
+  const stack = container.project ? scan.containers.filter((c) => c.project === container.project) : [container];
+  return { container, stack, targets };
 }
