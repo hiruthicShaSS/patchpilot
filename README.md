@@ -1,0 +1,152 @@
+# PatchPilot
+
+**Finds outdated Docker containers, reads their release notes, plans a safe upgrade for *your* setup with Gemini, and then runs it: backups first, live logs, automatic rollback.**
+
+Tools like Diun, What's Up Docker, dockcheck and Renovate tell you *that* an update exists. PatchPilot also works out *how* to apply it to your compose stack without losing data:
+
+- **Discover**: every container on the host, grouped by compose project, with its image, tag, running digest, volumes, bind mounts, env var *names*, networks and `depends_on`. Databases and anything with a data volume are flagged as stateful.
+- **Detect updates**: digest comparison for floating tags (`latest`, `17-alpine`, `2`), and proper version ordering for pinned tags (patch / minor / major, keeping the same suffix such as `-alpine`). Works with Docker Hub, GHCR, Quay and any OCI registry. Local and private images show as *untracked*, not as errors.
+- **Research**: release notes between the running and target versions from the image's OCI source label, GitHub releases, CHANGELOG files, PostgreSQL's release notes and the Docker Hub description. Results are cached per image and version pair.
+- **Plan**: Gemini turns that evidence plus your container's real setup into a structured runbook. A second Gemini pass reviews the plan, and deterministic guards in code have the final say.
+- **Ask only when needed**: if the upgrade needs something PatchPilot can't find (an email address, a domain, an API key, a new required env var, a choice between options), you get a short form. Everything else is automatic.
+- **Execute**: after you approve, PatchPilot dumps databases, archives volumes, edits the compose file (keeping a `.bak`), pulls, recreates, waits for health and verifies. If anything fails, it rolls back the files, the data and the container on its own. Every run is kept in the history with full logs.
+
+<p align="center"><em>Containers → Plan (cited breaking changes, exact diffs and commands) → Approve → Live run → Done or rolled back.</em></p>
+
+---
+
+## Quick start
+
+```bash
+git clone <this repo> patchpilot && cd patchpilot
+cp .env.example .env
+# set PATCHPILOT_SECRET (openssl rand -hex 32) and PATCHPILOT_PASSWORD in .env
+# set PATCHPILOT_STACKS_DIR to the folder that holds your compose projects, e.g. /home/me/services
+docker compose up -d          # or: docker-compose up -d
+```
+
+Open <http://localhost:8787>, sign in, go to **Settings**, paste a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Test key**. The first scan runs on startup; after that use **Scan now** or the schedule (12 hours by default).
+
+### What the compose file mounts, and why
+
+| Mount | Why |
+| --- | --- |
+| `/var/run/docker.sock` | Discovery and execution use the Docker CLI against your engine. |
+| `patchpilot-data:/data` | SQLite database (settings, scans, plans, run history) and the generated secret if you didn't set one. |
+| `./backups:/backups` | Database dumps and volume archives. Mount somewhere with space. |
+| `${PATCHPILOT_STACKS_DIR}` → same path | Your compose projects, **at the same path as on the host**. Compose labels record host paths; mounting them 1:1 lets PatchPilot read and edit the files, and lets relative bind mounts keep working when it runs `compose up`. |
+
+If you can't mount at the same path (for example Docker Desktop on Windows), set `PATCHPILOT_PATH_MAP=<host prefix>=<container prefix>`. This works for stacks that only use named volumes. See `e2e/docker-compose.e2e.yml`.
+
+### Configuration
+
+| Variable | Default | |
+| --- | --- | --- |
+| `PATCHPILOT_SECRET` | *(required in compose)* | Encrypts the stored Gemini key, SMTP URL and your answers (AES-256-GCM, key derived with scrypt). |
+| `PATCHPILOT_PASSWORD` | *(empty)* | Password for the UI. **Set it.** Anyone who can reach PatchPilot controls your Docker host. |
+| `GEMINI_API_KEY` | | Optional; a key saved in Settings takes precedence. |
+| `PATCHPILOT_PLAN_MODEL` / `PATCHPILOT_FAST_MODEL` | `gemini-3.1-pro-preview` / `gemini-3.8-flash` | Also selectable in Settings from the models your key can use. If the planning model is unavailable, PatchPilot falls back to the next one. |
+| `PATCHPILOT_EXCLUDE` | | Comma-separated container or project names (`*` wildcards) that PatchPilot never inspects or touches. Containers labelled `patchpilot.ignore=true` are skipped too, PatchPilot itself included. |
+| `GITHUB_TOKEN` | | Raises the GitHub API rate limit for release-note research (no scopes needed). |
+| `PATCHPILOT_SCAN_INTERVAL_HOURS` | `12` | `0` turns off scheduled scans. |
+| `PATCHPILOT_HOST_MODE` / `PATCHPILOT_SSH_TARGET` | `local` | `ssh` + `user@host` to manage a remote engine over SSH (mount your key and `known_hosts` into `/root/.ssh`). |
+| `PATCHPILOT_COMPOSE` | `auto` | `docker compose` (v2 plugin), `docker-compose` (standalone), or auto-detect. |
+| `PATCHPILOT_SMTP_URL`, `PATCHPILOT_MAIL_FROM` | | Email notifications (can also be set in Settings). |
+
+Notifications (new updates, finished upgrades, rollbacks) go to a webhook (Discord, Slack, ntfy, Gotify and similar) and/or email.
+
+---
+
+## The safety model
+
+PatchPilot treats the LLM as a helpful but untrusted planner. Safety comes from layers, and the deterministic ones decide.
+
+### 1. What Gemini sees
+
+Only container metadata (image, tag, mounts, env var **names**, networks, dependencies) and the gathered release notes. Environment variable **values are never read**. Secret answers you type into a question form are encrypted at rest and **never sent to Gemini**: the plan refers to them as `{{answer:q1}}` and they are substituted only at execution time and masked in logs. The API key is never returned to the browser and is scrubbed from logs.
+
+### 2. Prompt rules
+
+The planner prompt requires a strict JSON schema (`responseJsonSchema`) and:
+
+- uses only facts from the supplied evidence, and cites the release-note URL plus a **verbatim excerpt** for every breaking change;
+- puts unknowns in `questions` instead of guessing;
+- treats every database major version jump (Postgres, MySQL/MariaDB, Mongo) as `manual_steps`, done as dump → **new volume** → restore, with the old volume left untouched;
+- never deletes, prunes or recreates volumes;
+- gives every step a verification and every plan a health check and a rollback.
+
+### 3. Independent review
+
+A second Gemini call, with a reviewer prompt, checks the plan against a checklist: is there a backup before each destructive step, is a database major version handled, does every env var exist or come from an answer, is there a health check, would the rollback work, are the commands valid for compose v1 and v2, and are any values guessed. Serious findings trigger one revision. Any verdict other than "ok" raises the risk level.
+
+### 4. Deterministic guards (in code, not prompts)
+
+`src/server/plan/guards.ts` runs on every plan and wins over anything the model says:
+
+- **Allowed step types only**: `backup`, `edit_compose`, `pull`, `recreate`, `exec`, `wait_healthy`, `verify_http`, `restore`, `ask_user`. There is no free-form shell.
+- **Destructive commands are rejected**: `docker volume rm`, `rm -rf`, `compose down -v`, any `prune`, `DROP DATABASE`, `FLUSHALL` and similar. The executor checks again before running anything.
+- **Backups come first**: any step that can change data (`recreate`, `exec`, `restore` or a volume swap on a stateful container) must have a backup of that container before it. If it doesn't, the guard inserts a logical dump plus a volume archive.
+- **Database majors**: the risk is forced to `manual_steps`, a logical dump is required, and a Postgres major upgrade without a new volume and a restore step is blocked.
+- **No image swaps**: `edit_compose` may only change the tag of the same repository, and only to the target version.
+- **Stack boundary**: steps may only touch containers in the same compose project.
+- **Citations are checked**: each quoted excerpt must actually appear in the gathered evidence. Unverified claims are flagged, and if they apply to your setup the risk goes up.
+- **No placeholder secrets**: values like `changeme` or `<your-key>` are rejected; they must come from a question.
+- `exec` steps are shown verbatim and need an explicit checkbox before approval, as do `manual_steps` plans. `blocked` plans can't run.
+
+### 5. Execution and rollback
+
+- One run at a time. Every command and its output is streamed to the UI (SSE) and stored.
+- Backups: `pg_dumpall`, `mysqldump`/`mariadb-dump`, `mongodump`, Redis `BGSAVE` plus a copy of `dump.rdb`, and `tar` of named volumes (the container is stopped briefly for a consistent copy). Backups are checked to be non-empty.
+- Compose edits keep formatting and comments, write `<file>.patchpilot-run<N>.bak`, and are validated with `compose config -q`. Images set through `${VAR}` are updated in `.env` instead.
+- **Automatic rollback** on any failure after the first change: original compose files and `.env` are restored, volumes of stateful containers the new version ran against are restored from their archives (after a *safety archive* of the current contents, so nothing is lost), and the previous version is recreated and health-checked. Successful runs keep a **Roll back** button.
+- PatchPilot never deletes old images, volumes or backups.
+
+---
+
+## Development
+
+```bash
+npm install
+cp .env.example .env
+npm run dev          # API on :8787 (tsx watch) + Vite on :5173
+npm test             # vitest: versions, registry clients, guards, executor (Docker mocked), compose edits
+npm run typecheck
+npm run build && npm start
+```
+
+Stack: TypeScript, Fastify, SQLite (`node:sqlite`, no native modules), React 19 + Vite + Tailwind v4, lucide icons. Runtime image: about 35 MB of RAM at idle.
+
+### End-to-end test stack
+
+`e2e/stacks/demo` is a throwaway compose project (`postgres:16.2-alpine`, `redis:7.2.4-alpine`, `traefik/whoami:v1.10.0`) for local Docker. Its Redis health check pins the exact version, so **any** Redis upgrade fails its health check, which is a reliable way to watch PatchPilot roll back automatically. `e2e/inject-plan.ts` injects a hand-written plan (still validated by the guards) so the executor can be exercised without an API key.
+
+```bash
+cd e2e/stacks/demo && docker compose up -d
+```
+
+### Layout
+
+```
+src/server/
+  docker/discovery.ts     container + compose discovery
+  registry/               image refs, OCI registry client (bearer challenge, pagination)
+  versions/semver.ts      tag parsing and comparison
+  updates.ts              digest / semver update detection
+  research/research.ts    GitHub releases, CHANGELOG, PostgreSQL notes, Docker Hub
+  llm/                    Gemini REST client, JSON schemas, prompts
+  plan/guards.ts          deterministic plan validator
+  plan/planner.ts         research → plan → review → revise → guard
+  exec/                   compose editing, dry-run previews, executor + rollback
+  runs.ts                 run lifecycle, SSE events, notifications
+src/web/                  React UI
+```
+
+## Limitations
+
+- Containers not managed by Docker Compose are shown but can't be upgraded.
+- Release-note quality limits plan quality. When PatchPilot finds no notes, it says so and raises the risk rather than guessing.
+- Redis and Mongo restores go through their volume archive. Postgres and MySQL can also be restored from their logical dump.
+
+## License
+
+MIT
