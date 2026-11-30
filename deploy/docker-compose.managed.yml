@@ -1,0 +1,54 @@
+# Managed PatchPilot instance (landing page + docs + multi-account app) with an optional agent
+# that manages the same machine. Used by scripts/deploy.py; values come from .env next to it.
+#
+#   PATCHPILOT_SECRET=…            (generated on first deploy)
+#   PATCHPILOT_PORT=1055           host port (bound to 127.0.0.1; expose through your tunnel/proxy)
+#   PATCHPILOT_PUBLIC_URL=https://patchpilot.example.com
+#   PATCHPILOT_AGENT_TOKEN=ppa_…   set after creating an agent host in the UI, then deploy with --agent
+#   PATCHPILOT_STACKS_DIR=/home/me/services
+services:
+  patchpilot:
+    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    container_name: patchpilot
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PATCHPILOT_PORT:-8787}:8787"
+    environment:
+      PATCHPILOT_MODE: managed
+      PATCHPILOT_SIGNUP: ${PATCHPILOT_SIGNUP:-closed}
+      PATCHPILOT_SECRET: ${PATCHPILOT_SECRET:?set PATCHPILOT_SECRET}
+      PATCHPILOT_PUBLIC_URL: ${PATCHPILOT_PUBLIC_URL:-}
+      PATCHPILOT_AGENT_IMAGE: patchpilot:${PATCHPILOT_TAG:-latest}
+      PATCHPILOT_EXCLUDE: ${PATCHPILOT_EXCLUDE:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - patchpilot-data:/data
+    labels:
+      patchpilot.ignore: "true"
+    mem_limit: 256m
+
+  # Agent for this machine. Starts only with `--profile agent` (deploy.py --agent).
+  patchpilot-agent:
+    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    container_name: patchpilot-agent
+    command: agent
+    restart: unless-stopped
+    profiles: ["agent"]
+    depends_on: [patchpilot]
+    environment:
+      PATCHPILOT_URL: http://patchpilot:8787
+      PATCHPILOT_AGENT_TOKEN: ${PATCHPILOT_AGENT_TOKEN:-}
+      PATCHPILOT_AGENT_NAME: ${PATCHPILOT_AGENT_NAME:-this-server}
+      PATCHPILOT_AGENT_READONLY: ${PATCHPILOT_AGENT_READONLY:-true}
+      PATCHPILOT_AGENT_ROOTS: ${PATCHPILOT_STACKS_DIR:?set PATCHPILOT_STACKS_DIR}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PATCHPILOT_STACKS_DIR}:${PATCHPILOT_STACKS_DIR}
+      - ${PATCHPILOT_BACKUPS:-./backups}:/backups
+    labels:
+      patchpilot.ignore: "true"
+    mem_limit: 128m
+
+volumes:
+  patchpilot-data:

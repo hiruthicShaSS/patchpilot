@@ -10,6 +10,11 @@ Tools like Diun, What's Up Docker, dockcheck and Renovate tell you *that* an upd
 - **Plan**: Gemini turns that evidence plus your container's real setup into a structured runbook. A second Gemini pass reviews the plan, and deterministic guards in code have the final say.
 - **Ask only when needed**: if the upgrade needs something PatchPilot can't find (an email address, a domain, an API key, a new required env var, a choice between options), you get a short form. Everything else is automatic.
 - **Execute**: after you approve, PatchPilot dumps databases, archives volumes, edits the compose file (keeping a `.bak`), pulls, recreates, waits for health and verifies. If anything fails, it rolls back the files, the data and the container on its own. Every run is kept in the history with full logs.
+- **Pick any version**: the suggested target is the smallest safe step, but you can open **Versions** on any container (or **Change version** on a plan) to see every newer release with the same tag format and plan exactly that one.
+- **Learns how you work**: tell it your preferences once (*About you & your setup*), and it keeps an editable memory of lessons from answers, rejected plans, failed runs and rollbacks. Relevant lessons go into every future plan.
+- **Self-hosted or managed**: run it yourself as one container, or run a multi-account instance where each machine only needs a small **agent** that connects out over WebSocket. No ports to open, backups stay on the machine.
+
+Website and docs live in `site/` (served at `/` and `/docs/`); the app is at `/app/`.
 
 <p align="center"><em>Containers → Plan (cited breaking changes, exact diffs and commands) → Approve → Live run → Done or rolled back.</em></p>
 
@@ -102,6 +107,26 @@ A second Gemini call, with a reviewer prompt, checks the plan against a checklis
 - PatchPilot never deletes old images, volumes or backups.
 
 ---
+
+## Managed mode and agents
+
+Set `PATCHPILOT_MODE=managed` to run a multi-account instance: email/password sign-up (`PATCHPILOT_SIGNUP=open|closed`; the first account can always sign up), per-account Gemini keys, settings and memory, and **agents only** (don't mount the Docker socket into a managed server).
+
+Each managed machine runs the same image with the `agent` command:
+
+```bash
+docker run -d --name patchpilot-agent --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /home/me/services:/home/me/services \
+  -v /var/backups/patchpilot:/backups \
+  -e PATCHPILOT_URL=https://patchpilot.example.com \
+  -e PATCHPILOT_AGENT_TOKEN=ppa_… \
+  patchpilot:latest agent
+```
+
+The agent connects out and enforces its own allow-list, whatever the server asks: `docker`/`docker compose` only, no prune/volume removal/`down -v`/`rm`, helper containers only from its own image with volume mounts only, file access only to compose, `.env` and backup files (optionally limited with `PATCHPILOT_AGENT_ROOTS`), and backups only into its own backup directory. `PATCHPILOT_AGENT_READONLY=true` limits it to discovery. Self-hosted instances can use agents (and SSH hosts) too, to manage several machines from one UI.
+
+`scripts/deploy.py user@host --port … --public-url … --stacks …` builds the image locally, streams it to a server, and starts `deploy/docker-compose.managed.yml` there (add `--agent` once `PATCHPILOT_AGENT_TOKEN` is in the server's `.env`).
 
 ## Development
 
