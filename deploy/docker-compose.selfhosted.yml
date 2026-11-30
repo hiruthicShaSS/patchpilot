@@ -1,0 +1,31 @@
+# Self-hosted PatchPilot on the Docker host it manages. Used by scripts/deploy.py --mode selfhosted;
+# values come from .env next to it (written once, then the server's copy is the source of truth).
+services:
+  patchpilot:
+    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    container_name: patchpilot
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PATCHPILOT_PORT:-8787}:8787"
+    environment:
+      PATCHPILOT_MODE: selfhosted
+      PATCHPILOT_SECRET: ${PATCHPILOT_SECRET:?set PATCHPILOT_SECRET}
+      PATCHPILOT_PASSWORD: ${PATCHPILOT_PASSWORD:-}
+      PATCHPILOT_PUBLIC_URL: ${PATCHPILOT_PUBLIC_URL:-}
+      PATCHPILOT_EXCLUDE: ${PATCHPILOT_EXCLUDE:-}
+      PATCHPILOT_BACKUP_DIR: /backups
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - patchpilot-data:/data
+      - ${PATCHPILOT_BACKUPS:-./backups}:/backups
+      # Compose projects at the SAME path as on the host.
+      - ${PATCHPILOT_STACKS_DIR:?set PATCHPILOT_STACKS_DIR}:${PATCHPILOT_STACKS_DIR}
+    labels:
+      patchpilot.ignore: "true"
+    mem_limit: 256m
+
+volumes:
+  patchpilot-data:

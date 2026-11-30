@@ -9,7 +9,7 @@
 services:
   patchpilot:
     image: patchpilot:${PATCHPILOT_TAG:-latest}
-    container_name: patchpilot
+    container_name: ${PATCHPILOT_CONTAINER:-patchpilot}
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PATCHPILOT_PORT:-8787}:8787"
@@ -31,13 +31,13 @@ services:
   # Agent for this machine. Starts only with `--profile agent` (deploy.py --agent).
   patchpilot-agent:
     image: patchpilot:${PATCHPILOT_TAG:-latest}
-    container_name: patchpilot-agent
+    container_name: ${PATCHPILOT_CONTAINER:-patchpilot}-agent
     command: agent
     restart: unless-stopped
     profiles: ["agent"]
     depends_on: [patchpilot]
     environment:
-      PATCHPILOT_URL: http://patchpilot:8787
+      PATCHPILOT_URL: http://patchpilot:8787  # compose service name, not the container name
       PATCHPILOT_AGENT_TOKEN: ${PATCHPILOT_AGENT_TOKEN:-}
       PATCHPILOT_AGENT_NAME: ${PATCHPILOT_AGENT_NAME:-this-server}
       PATCHPILOT_AGENT_READONLY: ${PATCHPILOT_AGENT_READONLY:-true}

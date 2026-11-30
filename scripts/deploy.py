@@ -38,6 +38,7 @@ def ssh(target, remote, capture=False, input_bytes=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("target")
+    ap.add_argument("--mode", choices=["selfhosted", "managed"], default="selfhosted")
     ap.add_argument("--dir", default="~/services/patchpilot")
     ap.add_argument("--port", default="8787")
     ap.add_argument("--public-url", default="")
@@ -65,7 +66,7 @@ def main():
 
     d = args.dir
     ssh(args.target, f"mkdir -p {d}/backups")
-    with open(os.path.join(ROOT, "deploy", "docker-compose.managed.yml"), "rb") as f:
+    with open(os.path.join(ROOT, "deploy", f"docker-compose.{args.mode}.yml"), "rb") as f:
         ssh(args.target, f"cat > {d}/docker-compose.yml", input_bytes=f.read())
 
     has_env = ssh(args.target, f"test -f {d}/.env && echo yes || echo no", capture=True).strip() == "yes"
@@ -76,13 +77,15 @@ def main():
             "PATCHPILOT_PUBLIC_URL": args.public_url,
             "PATCHPILOT_STACKS_DIR": args.stacks,
             "PATCHPILOT_EXCLUDE": args.exclude,
-            "PATCHPILOT_SIGNUP": "closed",
-            "PATCHPILOT_AGENT_READONLY": "true",
-            "PATCHPILOT_AGENT_TOKEN": "",
         }
+        if args.mode == "managed":
+            env.update({"PATCHPILOT_SIGNUP": "closed", "PATCHPILOT_AGENT_READONLY": "true", "PATCHPILOT_AGENT_TOKEN": ""})
+        else:
+            # A UI password is generated once; read it on the server with: grep PATCHPILOT_PASSWORD .env
+            env["PATCHPILOT_PASSWORD"] = secrets.token_urlsafe(18)
         body = "".join(f"{k}={v}\n" for k, v in env.items())
         ssh(args.target, f"umask 077 && cat > {d}/.env", input_bytes=body.encode())
-        print("Wrote a new .env (secret generated on the fly, never printed).")
+        print("Wrote a new .env (secret and password generated on the server's copy only; never printed).")
     for kv in args.set:
         k, _, v = kv.partition("=")
         script = f"cd {d} && touch .env && (grep -v '^{k}=' .env > .env.tmp || true) && printf '%s=%s\\n' {shlex.quote(k)} {shlex.quote(v)} >> .env.tmp && mv .env.tmp .env && chmod 600 .env"
