@@ -11,7 +11,21 @@
 <p>The suggested target is the smallest step (patch, then minor, then major); you can plan any of them.</p>
 
 <h2>3. Research</h2>
-<p>PatchPilot finds the project's source (the OCI <code>source</code> label, a list of popular images, GHCR owner/repo, or links in the Docker Hub description) and gathers GitHub releases between the two versions, CHANGELOG sections, PostgreSQL's per-version release notes and the Docker Hub description. Long notes are condensed to headings and upgrade-relevant lines. Results are cached per image and version pair.</p>
+<p>PatchPilot finds the project's source (the OCI <code>source</code> label, a list of popular images, GHCR owner/repo, or links in the Docker Hub description) and gathers, in priority order:</p>
+<ul>
+  <li>GitHub releases between the two versions, or the matching CHANGELOG section</li>
+  <li>upgrade and migration guides in the repository (<code>UPGRADING.md</code>, <code>MIGRATION.md</code>, <code>docs/upgrade.md</code>…)</li>
+  <li>the project's official site (OCI <code>documentation</code> label or the repository homepage) and PostgreSQL's per-version release notes</li>
+  <li>a web search: Gemini with Google Search finds the official upgrade notes, then PatchPilot fetches those pages itself; only the fetched text counts as evidence, never the model's summary</li>
+  <li>the Docker Hub description</li>
+</ul>
+<p>Long notes are condensed to headings and upgrade-relevant lines. Everything is cached per image and version pair, and the plan page lists every source with when it was fetched and whether a breaking change cites it.</p>
+
+<h2>Stack plans</h2>
+<p><strong>Plan whole stack</strong> on a compose project creates one plan for several services: every stateful service is backed up first, dependencies (databases, caches) are upgraded before the services using them, each service is health-checked after it's recreated, and one rollback restores all of them. The guards apply to every service in the plan.</p>
+
+<h2>Caching and refreshing</h2>
+<p>Plans are stored and reused: opening an update you already planned shows the cached plan, labelled with when it was generated and when its sources were fetched (and flagged after a week). <strong>Re-plan</strong> plans again from the same sources; <strong>Refresh sources &amp; plan</strong> fetches everything again first.</p>
 
 <h2>4. Plan and review</h2>
 <p>A Pro-class Gemini model receives the evidence, the container's real setup, your preferences and relevant memories, and must return a strict JSON plan: risk level, cited breaking changes, questions, typed steps (each with a verification), a health check and a rollback. A second call reviews the plan against a checklist (backups, database majors, env vars, health checks, rollback, compose v1/v2 compatibility, guessed values). If it finds real problems, the plan is revised once; any verdict other than "ok" raises the risk.</p>
