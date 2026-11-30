@@ -14,6 +14,15 @@ export const config = {
   pathMap: parsePathMap(process.env.PATCHPILOT_PATH_MAP ?? ""),
   helperImage: process.env.PATCHPILOT_HELPER_IMAGE ?? "",
   webDir: path.resolve(process.env.PATCHPILOT_WEB_DIR ?? "dist/web"),
+  siteDir: path.resolve(process.env.PATCHPILOT_SITE_DIR ?? "site"),
+  /** selfhosted: one implicit account + the local Docker socket. managed: sign-up accounts, agents only. */
+  mode: (process.env.PATCHPILOT_MODE === "managed" ? "managed" : "selfhosted") as "selfhosted" | "managed",
+  /** Managed mode: "open" lets anyone sign up, "closed" only allows existing accounts. */
+  signup: (process.env.PATCHPILOT_SIGNUP ?? "open") as "open" | "closed",
+  /** Public URL agents connect to (shown in install commands). */
+  publicUrl: (process.env.PATCHPILOT_PUBLIC_URL ?? "").replace(/\/+$/, ""),
+  /** Image name shown in agent install commands. */
+  agentImage: process.env.PATCHPILOT_AGENT_IMAGE ?? "patchpilot:latest",
 };
 
 fs.mkdirSync(config.dataDir, { recursive: true });

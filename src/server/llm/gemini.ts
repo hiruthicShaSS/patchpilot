@@ -1,6 +1,3 @@
-import { decrypt, encrypt } from "../crypto.js";
-import { config } from "../config.js";
-import { getSetting, setSetting } from "../db.js";
 
 const API = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -16,24 +13,6 @@ export class GeminiError extends Error {
   }
 }
 
-export function getApiKey(): { key: string; source: "env" | "stored" } | null {
-  const stored = getSetting("gemini_key_enc");
-  if (stored) {
-    try {
-      return { key: decrypt(stored), source: "stored" };
-    } catch {
-      /* secret changed; fall through to env */
-    }
-  }
-  if (config.geminiKeyEnv) return { key: config.geminiKeyEnv, source: "env" };
-  return null;
-}
-
-export function storeApiKey(key: string | null) {
-  setSetting("gemini_key_enc", key ? encrypt(key.trim()) : null);
-  setSetting("gemini_key_hint", key ? `…${key.trim().slice(-4)}` : null);
-}
-
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface GenerateOptions {
@@ -42,7 +21,7 @@ export interface GenerateOptions {
   prompt: string;
   schema: object;
   temperature?: number;
-  key?: string;
+  key: string;
   fetchImpl?: FetchLike;
 }
 
@@ -67,7 +46,7 @@ async function call(path: string, key: string, init: RequestInit, fetchImpl: Fet
 
 /** generateContent with a JSON schema; returns the parsed object. */
 export async function generateJson<T>(opts: GenerateOptions): Promise<{ data: T; model: string }> {
-  const key = opts.key ?? getApiKey()?.key;
+  const key = opts.key;
   if (!key) throw new GeminiError("No Gemini API key configured. Add one in Settings.");
   const fetchImpl = opts.fetchImpl ?? ((u, i) => fetch(u, i));
   const body = {

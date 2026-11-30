@@ -1,20 +1,22 @@
 import type {
-  ContainerInfo, GuardIssue, PlanRecord, PublicSettings, RunEvent, RunLogLine, RunRecord, ScanResult, UpdateInfo,
+  ContainerInfo, GuardIssue, HostInfo, MeResponse, MemoryEntry, PlanRecord, PublicSettings, RunEvent, RunLogLine, RunRecord, ScanResult, UpdateInfo,
 } from "../server/shared/types";
 
-export type { ContainerInfo, PlanRecord, RunRecord, RunLogLine, RunEvent, PublicSettings, GuardIssue };
+export type { ContainerInfo, PlanRecord, RunRecord, RunLogLine, RunEvent, PublicSettings, GuardIssue, HostInfo, MeResponse, MemoryEntry };
+export type HostCreated = { host: HostInfo; token?: string; install?: { docker: string; compose: string } };
 
 export type ScanContainer = ContainerInfo & {
   update: UpdateInfo;
   plan?: { id: number; status: PlanRecord["status"]; risk?: string; toTag: string };
 };
 export interface ScanResponse {
+  host: HostInfo;
   scanning: boolean;
   lastError: { at: string; error: string } | null;
   activeRun: number | null;
   scan: (Omit<ScanResult, "containers"> & { containers: ScanContainer[] }) | null;
 }
-export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer };
+export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number };
 export type RunDetail = RunRecord & { logs: RunLogLine[]; plan: { id: number; fromTag: string; toTag: string; risk?: string; summary?: string } | null };
 export type StepPreview = { commands: string[]; diff?: string };
 
@@ -38,18 +40,28 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  auth: () => req<{ required: boolean; authenticated: boolean }>("GET", "/api/auth"),
-  login: (password: string) => req("POST", "/api/auth/login", { password }),
+  me: () => req<MeResponse>("GET", "/api/me"),
+  login: (password: string, email?: string) => req("POST", "/api/auth/login", { password, email }),
+  signup: (email: string, password: string, name?: string) => req("POST", "/api/auth/signup", { email, password, name }),
   logout: () => req("POST", "/api/auth/logout", {}),
-  scan: () => req<ScanResponse>("GET", "/api/scan"),
-  startScan: () => req("POST", "/api/scan", {}),
+  hosts: () => req<HostInfo[]>("GET", "/api/hosts"),
+  addHost: (h: { name: string; kind: "agent" | "ssh"; sshTarget?: string }) => req<HostCreated>("POST", "/api/hosts", h),
+  renameHost: (id: number, name: string) => req<HostInfo>("PATCH", `/api/hosts/${id}`, { name }),
+  rotateToken: (id: number) => req<HostCreated>("POST", `/api/hosts/${id}/token`, {}),
+  deleteHost: (id: number) => req("DELETE", `/api/hosts/${id}`),
+  scan: (hostId: number) => req<ScanResponse>("GET", `/api/hosts/${hostId}/scan`),
+  startScan: (hostId: number) => req("POST", `/api/hosts/${hostId}/scan`, {}),
+  memory: () => req<MemoryEntry[]>("GET", "/api/memory"),
+  addMemory: (text: string, scope = "global") => req<MemoryEntry>("POST", "/api/memory", { text, scope }),
+  updateMemory: (id: number, text: string) => req("PUT", `/api/memory/${id}`, { text }),
+  deleteMemory: (id: number) => req("DELETE", `/api/memory/${id}`),
   plans: () => req<Array<Omit<PlanRecord, "plan" | "evidence"> & { risk?: string }>>("GET", "/api/plans"),
-  createPlan: (container: string, toTag?: string, force?: boolean) => req<PlanRecord>("POST", "/api/plans", { container, toTag, force }),
+  createPlan: (hostId: number, container: string, toTag?: string, force?: boolean) => req<PlanRecord>("POST", "/api/plans", { hostId, container, toTag, force }),
   plan: (id: number) => req<PlanDetail>("GET", `/api/plans/${id}`),
   preview: (id: number) => req<Record<string, StepPreview>>("GET", `/api/plans/${id}/preview`),
   answer: (id: number, answers: Record<string, string>) => req<PlanRecord>("POST", `/api/plans/${id}/answers`, { answers }),
   retry: (id: number) => req<PlanRecord>("POST", `/api/plans/${id}/retry`, {}),
-  reject: (id: number) => req<PlanRecord>("POST", `/api/plans/${id}/reject`, {}),
+  reject: (id: number, reason?: string) => req<PlanRecord>("POST", `/api/plans/${id}/reject`, { reason }),
   approve: (id: number, ack: { acknowledgeExec?: boolean; acknowledgeManual?: boolean }) => req<RunRecord>("POST", `/api/plans/${id}/approve`, ack),
   runs: () => req<Array<Omit<RunRecord, "steps"> & { stepCount: number }>>("GET", "/api/runs"),
   run: (id: number) => req<RunDetail>("GET", `/api/runs/${id}`),

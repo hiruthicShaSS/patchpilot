@@ -2,6 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { config } from "./config.js";
 import type {
+  AccountInfo,
+  HostInfo,
+  MemoryEntry,
   EvidenceSource,
   GuardIssue,
   PlanRecord,
@@ -30,6 +33,20 @@ const MIGRATIONS = [
      step_status TEXT NOT NULL, steps TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}', error TEXT);
    CREATE TABLE run_logs (run_id INTEGER NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL, ts TEXT NOT NULL,
      step_id TEXT, stream TEXT NOT NULL, line TEXT NOT NULL, PRIMARY KEY (run_id, seq));`,
+  // v2: accounts, hosts (local / ssh / agent), per-host scans/plans/runs, learning memory.
+  `CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT,
+     password_hash TEXT, created_at TEXT NOT NULL);
+   CREATE TABLE hosts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id),
+     name TEXT NOT NULL, kind TEXT NOT NULL, ssh_target TEXT, token_hash TEXT UNIQUE, info TEXT NOT NULL DEFAULT '{}',
+     last_seen TEXT, created_at TEXT NOT NULL);
+   ALTER TABLE scans ADD COLUMN host_id INTEGER;
+   ALTER TABLE plans ADD COLUMN host_id INTEGER;
+   ALTER TABLE runs ADD COLUMN host_id INTEGER;
+   CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id),
+     scope TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL);
+   CREATE INDEX plans_host ON plans(host_id);
+   CREATE INDEX runs_host ON runs(host_id);
+   CREATE INDEX scans_host ON scans(host_id);`,
 ];
 
 db.exec("PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)");
@@ -61,22 +78,22 @@ export function setSetting(key: string, value: string | null) {
 }
 
 // ---------- scans ----------
-export function createScan(host: string): number {
-  return Number(db.prepare("INSERT INTO scans (started_at, host) VALUES (?, ?)").run(now(), host).lastInsertRowid);
+export function createScan(hostId: number, label: string): number {
+  return Number(db.prepare("INSERT INTO scans (started_at, host, host_id) VALUES (?, ?, ?)").run(now(), label, hostId).lastInsertRowid);
 }
-export function finishScan(id: number, result: ScanResult["containers"] | null, error?: string) {
+export function finishScan(id: number, hostId: number, result: ScanResult["containers"] | null, error?: string) {
   db.prepare("UPDATE scans SET finished_at = ?, result = ?, error = ? WHERE id = ?").run(
     now(), result ? JSON.stringify(result) : null, error ?? null, id);
-  db.prepare("DELETE FROM scans WHERE id NOT IN (SELECT id FROM scans ORDER BY id DESC LIMIT 20)").run();
+  db.prepare("DELETE FROM scans WHERE host_id = ? AND id NOT IN (SELECT id FROM scans WHERE host_id = ? ORDER BY id DESC LIMIT 10)").run(hostId, hostId);
 }
-export function latestScan(): ScanResult | null {
-  const r = db.prepare("SELECT * FROM scans WHERE result IS NOT NULL ORDER BY id DESC LIMIT 1").get() as any;
+export function latestScan(hostId: number): ScanResult | null {
+  const r = db.prepare("SELECT * FROM scans WHERE host_id = ? AND result IS NOT NULL ORDER BY id DESC LIMIT 1").get(hostId) as any;
   if (!r) return null;
   return { id: r.id, startedAt: r.started_at, finishedAt: r.finished_at, host: r.host, containers: j(r.result, []), error: r.error ?? undefined };
 }
 
-export function lastScanError(): { at: string; error: string } | null {
-  const r = db.prepare("SELECT finished_at, error, result FROM scans WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get() as any;
+export function lastScanError(hostId: number): { at: string; error: string } | null {
+  const r = db.prepare("SELECT finished_at, error, result FROM scans WHERE host_id = ? AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get(hostId) as any;
   return r && r.error ? { at: r.finished_at, error: r.error } : null;
 }
 
@@ -96,7 +113,7 @@ export function putResearch(image: string, from: string, to: string, ev: Evidenc
 // ---------- plans ----------
 function rowToPlan(r: any): PlanRecord {
   return {
-    id: r.id, containerName: r.container_name, project: r.project ?? undefined, service: r.service ?? undefined,
+    id: r.id, hostId: r.host_id, containerName: r.container_name, project: r.project ?? undefined, service: r.service ?? undefined,
     fromTag: r.from_tag, toTag: r.to_tag, status: r.status, plan: j<UpgradePlan | undefined>(r.plan, undefined),
     issues: j<GuardIssue[]>(r.issues, []), review: j(r.review, undefined), evidence: j<EvidenceSource[]>(r.evidence, []),
     answered: Object.keys(j<Record<string, string>>(r.answer_preview, {})),
@@ -104,9 +121,9 @@ function rowToPlan(r: any): PlanRecord {
     error: r.error ?? undefined,
   };
 }
-export function createPlan(p: { containerName: string; project?: string; service?: string; fromTag: string; toTag: string; context: unknown }): number {
-  return Number(db.prepare(`INSERT INTO plans (container_name, project, service, from_tag, to_tag, status, context, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)`).run(p.containerName, p.project ?? null, p.service ?? null, p.fromTag, p.toTag,
+export function createPlan(p: { hostId: number; containerName: string; project?: string; service?: string; fromTag: string; toTag: string; context: unknown }): number {
+  return Number(db.prepare(`INSERT INTO plans (host_id, container_name, project, service, from_tag, to_tag, status, context, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`).run(p.hostId, p.containerName, p.project ?? null, p.service ?? null, p.fromTag, p.toTag,
     JSON.stringify(p.context), now(), now()).lastInsertRowid);
 }
 export function updatePlan(id: number, patch: Partial<{ status: PlanRecord["status"]; plan: UpgradePlan; issues: GuardIssue[];
@@ -140,12 +157,13 @@ export function getPlanInternals(id: number): { answersEnc: string | null; conte
   const r = db.prepare("SELECT answers, context FROM plans WHERE id = ?").get(id) as any;
   return r ? { answersEnc: r.answers ?? null, context: j(r.context, null) } : null;
 }
-export function listPlans(limit = 100): PlanRecord[] {
-  return (db.prepare("SELECT * FROM plans ORDER BY id DESC LIMIT ?").all(limit) as any[]).map(rowToPlan);
+export function listPlans(hostIds: number[], limit = 100): PlanRecord[] {
+  if (!hostIds.length) return [];
+  return (db.prepare(`SELECT * FROM plans WHERE host_id IN (${hostIds.map(() => "?").join(",")}) ORDER BY id DESC LIMIT ?`).all(...hostIds, limit) as any[]).map(rowToPlan);
 }
-export function latestPlanFor(containerName: string, toTag: string): PlanRecord | null {
-  const r = db.prepare("SELECT id FROM plans WHERE container_name = ? AND to_tag = ? AND status NOT IN ('rejected','error') ORDER BY id DESC LIMIT 1")
-    .get(containerName, toTag) as any;
+export function latestPlanFor(hostId: number, containerName: string, toTag: string): PlanRecord | null {
+  const r = db.prepare("SELECT id FROM plans WHERE host_id = ? AND container_name = ? AND to_tag = ? AND status NOT IN ('rejected','error') ORDER BY id DESC LIMIT 1")
+    .get(hostId, containerName, toTag) as any;
   return r ? getPlan(r.id) : null;
 }
 
@@ -153,14 +171,14 @@ export function latestPlanFor(containerName: string, toTag: string): PlanRecord 
 function rowToRun(r: any): RunRecord {
   const state = j<any>(r.state, {});
   return {
-    id: r.id, planId: r.plan_id, containerName: r.container_name, status: r.status, startedAt: r.started_at,
+    id: r.id, hostId: r.host_id, planId: r.plan_id, containerName: r.container_name, status: r.status, startedAt: r.started_at,
     finishedAt: r.finished_at ?? undefined, stepStatus: j(r.step_status, {}), steps: j(r.steps, []),
     error: r.error ?? undefined, rollbackAvailable: Boolean(state.rollbackAvailable),
   };
 }
-export function createRun(planId: number, containerName: string, steps: unknown[], stepStatus: Record<string, string>): number {
-  return Number(db.prepare(`INSERT INTO runs (plan_id, container_name, status, started_at, step_status, steps)
-    VALUES (?, ?, 'running', ?, ?, ?)`).run(planId, containerName, now(), JSON.stringify(stepStatus), JSON.stringify(steps)).lastInsertRowid);
+export function createRun(hostId: number, planId: number, containerName: string, steps: unknown[], stepStatus: Record<string, string>): number {
+  return Number(db.prepare(`INSERT INTO runs (host_id, plan_id, container_name, status, started_at, step_status, steps)
+    VALUES (?, ?, ?, 'running', ?, ?, ?)`).run(hostId, planId, containerName, now(), JSON.stringify(stepStatus), JSON.stringify(steps)).lastInsertRowid);
 }
 export function updateRun(id: number, patch: Partial<{ status: RunRecord["status"]; stepStatus: RunRecord["stepStatus"]; state: unknown; error: string | null; finished: boolean }>) {
   const sets: string[] = [];
@@ -182,8 +200,9 @@ export function getRunState(id: number): any {
   const r = db.prepare("SELECT state FROM runs WHERE id = ?").get(id) as any;
   return j(r?.state, {});
 }
-export function listRuns(limit = 100): RunRecord[] {
-  return (db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit) as any[]).map(rowToRun);
+export function listRuns(hostIds: number[], limit = 100): RunRecord[] {
+  if (!hostIds.length) return [];
+  return (db.prepare(`SELECT * FROM runs WHERE host_id IN (${hostIds.map(() => "?").join(",")}) ORDER BY id DESC LIMIT ?`).all(...hostIds, limit) as any[]).map(rowToRun);
 }
 export function markInterruptedRuns() {
   db.prepare("UPDATE runs SET status = 'failed', error = 'PatchPilot restarted while this run was in progress', finished_at = ? WHERE status IN ('running','rolling_back')").run(now());
@@ -200,4 +219,95 @@ export function getRunLogs(runId: number, afterSeq = -1): RunLogLine[] {
 export function maxRunLogSeq(runId: number): number {
   const r = db.prepare("SELECT MAX(seq) AS m FROM run_logs WHERE run_id = ?").get(runId) as any;
   return r?.m ?? -1;
+}
+
+// ---------- accounts ----------
+function rowToAccount(r: any): AccountInfo {
+  return { id: r.id, email: r.email, name: r.name ?? undefined, createdAt: r.created_at };
+}
+export function createAccount(email: string, passwordHash: string | null, name?: string): number {
+  return Number(db.prepare("INSERT INTO accounts (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)").run(email.toLowerCase(), name ?? null, passwordHash, now()).lastInsertRowid);
+}
+export function getAccount(id: number): AccountInfo | null {
+  const r = db.prepare("SELECT * FROM accounts WHERE id = ?").get(id) as any;
+  return r ? rowToAccount(r) : null;
+}
+export function findAccountByEmail(email: string): (AccountInfo & { passwordHash: string | null }) | null {
+  const r = db.prepare("SELECT * FROM accounts WHERE email = ?").get(email.toLowerCase()) as any;
+  return r ? { ...rowToAccount(r), passwordHash: r.password_hash ?? null } : null;
+}
+export function countAccounts(): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM accounts").get() as any).n;
+}
+
+// ---------- hosts ----------
+export type HostRecord = HostInfo & { accountId: number };
+function rowToHost(r: any): HostRecord {
+  return { id: r.id, accountId: r.account_id, name: r.name, kind: r.kind, sshTarget: r.ssh_target ?? undefined,
+    info: j(r.info, {}), lastSeen: r.last_seen ?? undefined, createdAt: r.created_at };
+}
+export function createHost(accountId: number, h: { name: string; kind: HostInfo["kind"]; sshTarget?: string; tokenHash?: string }): number {
+  return Number(db.prepare("INSERT INTO hosts (account_id, name, kind, ssh_target, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(accountId, h.name, h.kind, h.sshTarget ?? null, h.tokenHash ?? null, now()).lastInsertRowid);
+}
+export function listHosts(accountId?: number): HostRecord[] {
+  const rows = accountId === undefined ? db.prepare("SELECT * FROM hosts ORDER BY id").all() : db.prepare("SELECT * FROM hosts WHERE account_id = ? ORDER BY id").all(accountId);
+  return (rows as any[]).map(rowToHost);
+}
+export function getHostRecord(id: number): HostRecord | null {
+  const r = db.prepare("SELECT * FROM hosts WHERE id = ?").get(id) as any;
+  return r ? rowToHost(r) : null;
+}
+export function findHostByToken(tokenHash: string): HostRecord | null {
+  const r = db.prepare("SELECT * FROM hosts WHERE token_hash = ?").get(tokenHash) as any;
+  return r ? rowToHost(r) : null;
+}
+export function updateHost(id: number, patch: { name?: string; info?: unknown; lastSeen?: boolean; tokenHash?: string; sshTarget?: string }) {
+  if (patch.name !== undefined) db.prepare("UPDATE hosts SET name = ? WHERE id = ?").run(patch.name, id);
+  if (patch.info !== undefined) db.prepare("UPDATE hosts SET info = ? WHERE id = ?").run(JSON.stringify(patch.info), id);
+  if (patch.lastSeen) db.prepare("UPDATE hosts SET last_seen = ? WHERE id = ?").run(now(), id);
+  if (patch.tokenHash !== undefined) db.prepare("UPDATE hosts SET token_hash = ? WHERE id = ?").run(patch.tokenHash, id);
+  if (patch.sshTarget !== undefined) db.prepare("UPDATE hosts SET ssh_target = ? WHERE id = ?").run(patch.sshTarget, id);
+}
+export function deleteHost(id: number) {
+  // History is kept (plans/runs keep their host_id); only the host record and its scans go.
+  db.prepare("DELETE FROM scans WHERE host_id = ?").run(id);
+  db.prepare("DELETE FROM hosts WHERE id = ?").run(id);
+}
+
+// ---------- memory ----------
+function rowToMemory(r: any): MemoryEntry {
+  return { id: r.id, scope: r.scope, text: r.text, source: r.source, createdAt: r.created_at };
+}
+export function addMemory(accountId: number, m: { scope: string; text: string; source: MemoryEntry["source"] }): number {
+  return Number(db.prepare("INSERT INTO memories (account_id, scope, text, source, created_at) VALUES (?, ?, ?, ?, ?)")
+    .run(accountId, m.scope.slice(0, 200), m.text.slice(0, 1000), m.source, now()).lastInsertRowid);
+}
+export function listMemories(accountId: number): MemoryEntry[] {
+  return (db.prepare("SELECT * FROM memories WHERE account_id = ? ORDER BY id DESC LIMIT 500").all(accountId) as any[]).map(rowToMemory);
+}
+export function updateMemory(accountId: number, id: number, text: string, scope?: string) {
+  db.prepare("UPDATE memories SET text = ?, scope = COALESCE(?, scope) WHERE id = ? AND account_id = ?").run(text.slice(0, 1000), scope ?? null, id, accountId);
+}
+export function deleteMemory(accountId: number, id: number) {
+  db.prepare("DELETE FROM memories WHERE id = ? AND account_id = ?").run(id, accountId);
+}
+
+/**
+ * Self-hosted bootstrap: one implicit account owning the local Docker host. Also adopts data
+ * written before multi-host support (rows without host_id, global settings keys).
+ */
+export function ensureSelfHostedAccount(): { accountId: number; hostId: number } {
+  const acc = db.prepare("SELECT id FROM accounts ORDER BY id LIMIT 1").get() as any;
+  const accountId: number = acc ? acc.id : createAccount("admin@localhost", null, "Admin");
+  const host = db.prepare("SELECT id FROM hosts WHERE account_id = ? AND kind = 'local' ORDER BY id LIMIT 1").get(accountId) as any;
+  const hostId: number = host ? host.id : createHost(accountId, { name: "This server", kind: "local" });
+  for (const t of ["scans", "plans", "runs"]) db.prepare(`UPDATE ${t} SET host_id = ? WHERE host_id IS NULL`).run(hostId);
+  for (const k of ["settings", "gemini_key_enc", "gemini_key_hint", "smtp_url_enc"]) {
+    const v = getSetting(k);
+    if (v === undefined) continue;
+    if (getSetting(`a${accountId}:${k}`) === undefined) setSetting(`a${accountId}:${k}`, v);
+    setSetting(k, null);
+  }
+  return { accountId, hostId };
 }

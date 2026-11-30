@@ -1,13 +1,11 @@
 import YAML, { isMap, isScalar, isSeq, type Document, type YAMLMap } from "yaml";
 import type { Host } from "../host/host.js";
 import type { ContainerInfo } from "../shared/types.js";
-import { getSettings } from "../settings.js";
 
 const composeCache = new WeakMap<Host, string[]>();
 
 /** Work out how to call compose on this host: `docker compose` (v2 plugin) or `docker-compose` (standalone). */
-export async function composeBinary(host: Host): Promise<string[]> {
-  const pref = getSettings().composeCommand;
+export async function composeBinary(host: Host, pref = "auto"): Promise<string[]> {
   if (pref === "docker compose") return ["docker", "compose"];
   if (pref === "docker-compose") return ["docker-compose"];
   const cached = composeCache.get(host);

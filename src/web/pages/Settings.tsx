@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bell, Check, HardDrive, KeyRound, Server, Sparkles, Trash2, X } from "lucide-react";
-import { api, type PublicSettings } from "../api";
-import { Badge, Button, Card, Field, Spinner, inputCls } from "../ui";
+import { Bell, Brain, Check, HardDrive, KeyRound, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { api, type MemoryEntry, type PublicSettings } from "../api";
+import { useSession } from "../session";
+import { Badge, Button, Card, Field, Spinner, cx, inputCls, timeAgo } from "../ui";
 
-function Section({ icon, title, desc, children }: { icon: ReactNode; title: string; desc: string; children: ReactNode }) {
+function Section({ icon, title, desc, children }: { icon: ReactNode; title: string; desc: ReactNode; children: ReactNode }) {
   return (
     <Card>
       <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
@@ -11,13 +12,85 @@ function Section({ icon, title, desc, children }: { icon: ReactNode; title: stri
           <h2 className="flex items-center gap-2 font-semibold">{icon}{title}</h2>
           <p className="mt-1 text-sm text-muted">{desc}</p>
         </div>
-        <div className="space-y-4">{children}</div>
+        <div className="min-w-0 space-y-4">{children}</div>
       </div>
     </Card>
   );
 }
 
+const SOURCE_LABEL: Record<MemoryEntry["source"], { label: string; tone: "accent" | "info" | "muted" }> = {
+  user: { label: "you", tone: "accent" },
+  learned: { label: "learned", tone: "info" },
+  answer: { label: "your answer", tone: "muted" },
+};
+
+function scopeLabel(scope: string) {
+  if (scope === "global") return "everywhere";
+  const [kind, ...rest] = scope.split(":");
+  return `${kind === "image" ? "image" : "stack"} ${rest.join(":")}`;
+}
+
+function MemoryList() {
+  const [items, setItems] = useState<MemoryEntry[] | null>(null);
+  const [text, setText] = useState("");
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const load = () => api.memory().then(setItems).catch(() => setItems([]));
+  useEffect(() => {
+    void load();
+  }, []);
+  return (
+    <div className="space-y-3">
+      <form className="flex gap-2" onSubmit={async (e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        await api.addMemory(text.trim());
+        setText("");
+        void load();
+      }}>
+        <input className={cx(inputCls, "flex-1")} value={text} onChange={(e) => setText(e.target.value)} placeholder="Teach PatchPilot something, e.g. “Never upgrade Immich without reading the breaking-changes post first”" />
+        <Button icon={<Plus className="size-4" />}>Add</Button>
+      </form>
+      {!items ? <Spinner /> : items.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-line px-3 py-6 text-center text-sm text-muted">Nothing learned yet. Lessons appear here after plans, answers, rejections and runs.</p>
+      ) : (
+        <ul className="divide-y divide-line rounded-lg border border-line">
+          {items.map((m) => (
+            <li key={m.id} className="flex items-start gap-3 px-3 py-2.5 text-sm">
+              <div className="min-w-0 flex-1">
+                {editing?.id === m.id ? (
+                  <form className="flex gap-2" onSubmit={async (e) => {
+                    e.preventDefault();
+                    await api.updateMemory(m.id, editing.text);
+                    setEditing(null);
+                    void load();
+                  }}>
+                    <input autoFocus className={cx(inputCls, "flex-1")} value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} />
+                    <Button size="sm" variant="primary" icon={<Check className="size-3.5" />}>Save</Button>
+                    <Button size="sm" type="button" variant="ghost" icon={<X className="size-3.5" />} onClick={() => setEditing(null)} />
+                  </form>
+                ) : <p>{m.text}</p>}
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <Badge tone={SOURCE_LABEL[m.source].tone}>{SOURCE_LABEL[m.source].label}</Badge>
+                  <span>{scopeLabel(m.scope)}</span>
+                  <span>· {timeAgo(m.createdAt)}</span>
+                </div>
+              </div>
+              {editing?.id !== m.id && (
+                <div className="flex shrink-0 gap-1">
+                  <button className="rounded p-1 text-muted hover:text-fg" title="Edit" onClick={() => setEditing({ id: m.id, text: m.text })}><Pencil className="size-3.5" /></button>
+                  <button className="rounded p-1 text-muted hover:text-bad" title="Forget" onClick={async () => { await api.deleteMemory(m.id); void load(); }}><Trash2 className="size-3.5" /></button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPage() {
+  const { me } = useSession();
   const [s, setS] = useState<PublicSettings | null>(null);
   const [draft, setDraft] = useState<Partial<PublicSettings> & { smtpUrl?: string }>({});
   const [key, setKey] = useState("");
@@ -63,11 +136,11 @@ export function SettingsPage() {
     <div className="mx-auto max-w-4xl space-y-5 pb-24">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-muted">Stored in PatchPilot's data volume. Secrets are encrypted with AES-256-GCM and never sent back to the browser.</p>
+        <p className="mt-1 text-sm text-muted">Secrets are encrypted with AES-256-GCM and never sent back to the browser.</p>
       </div>
       {err && <p className="rounded-lg border border-bad/40 bg-bad/5 px-3 py-2 text-sm text-bad">{err}</p>}
 
-      <Section icon={<KeyRound className="size-4" />} title="Gemini API key" desc="Your own key from Google AI Studio. PatchPilot only sends release notes and container metadata (never env values or secrets).">
+      <Section icon={<KeyRound className="size-4" />} title="Gemini API key" desc="Your own key from Google AI Studio. PatchPilot sends release notes and container metadata, never env values or secrets.">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {s.geminiKeySet ? (
             <>
@@ -76,6 +149,7 @@ export function SettingsPage() {
               <span className="text-muted">({s.geminiKeySource === "env" ? "from GEMINI_API_KEY" : "stored encrypted"})</span>
             </>
           ) : <Badge tone="warn">No key yet</Badge>}
+          <a className="ml-auto text-xs text-accent hover:underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a key ↗</a>
         </div>
         <div className="flex flex-wrap gap-2">
           <input className={`${inputCls} min-w-64 flex-1 font-mono`} type="password" autoComplete="off" placeholder="Paste a new key (AIza…)" value={key} onChange={(e) => setKey(e.target.value)} />
@@ -105,7 +179,7 @@ export function SettingsPage() {
               {modelOptions(v.planModel).map((m) => <option key={m}>{m}</option>)}
             </select>
           </Field>
-          <Field label="Fast model" hint="Used for cheap summaries.">
+          <Field label="Fast model" hint="Distils lessons for the memory.">
             <select className={inputCls} value={v.fastModel} onChange={(e) => set({ fastModel: e.target.value })}>
               {modelOptions(v.fastModel).map((m) => <option key={m}>{m}</option>)}
             </select>
@@ -113,41 +187,47 @@ export function SettingsPage() {
         </div>
       </Section>
 
-      <Section icon={<Server className="size-4" />} title="Docker host" desc="Which Docker engine PatchPilot manages.">
-        <Field label="Connection">
-          <div className="flex gap-2">
-            {(["local", "ssh"] as const).map((m) => (
-              <button key={m} onClick={() => set({ hostMode: m })} className={`flex-1 rounded-lg border px-3 py-2 text-left text-sm ${v.hostMode === m ? "border-accent bg-accent/5" : "border-line hover:bg-panel-2"}`}>
-                <div className="font-medium">{m === "local" ? "Mounted socket" : "SSH"}</div>
-                <div className="text-xs text-muted">{m === "local" ? "/var/run/docker.sock inside the container" : "Key-based SSH to another machine"}</div>
-              </button>
-            ))}
-          </div>
-        </Field>
-        {v.hostMode === "ssh" && (
-          <Field label="SSH target" hint="Mount your SSH key and known_hosts into the container (see README).">
-            <input className={`${inputCls} font-mono`} placeholder="user@host" value={v.sshTarget} onChange={(e) => set({ sshTarget: e.target.value })} />
-          </Field>
-        )}
-        <Field label="Compose command" hint="Auto-detects `docker compose` (v2) and falls back to `docker-compose`.">
-          <select className={inputCls} value={v.composeCommand} onChange={(e) => set({ composeCommand: e.target.value })}>
-            <option value="auto">Auto-detect</option><option>docker compose</option><option>docker-compose</option>
-          </select>
+      <Section icon={<UserRound className="size-4" />} title="About you & your setup" desc="Anything every plan should respect. It's sent with each planning request, so leave secrets out.">
+        <textarea
+          className={cx(inputCls, "h-36 resize-y py-2 leading-relaxed")}
+          maxLength={4000}
+          value={v.aboutYou}
+          onChange={(e) => set({ aboutYou: e.target.value })}
+          placeholder={"e.g.\n- Upgrades only on weekends; prefer patch/minor over major.\n- My stacks live in ~/services/<app>; databases are Postgres 16/17.\n- Always check https://<app>.example.com/health after upgrading web apps.\n- Admin email for apps that need one: ops@example.com"}
+        />
+        <p className="text-xs text-muted">{(v.aboutYou ?? "").length}/4000 · Preferences can make plans more careful but never override PatchPilot's safety rules.</p>
+      </Section>
+
+      <Section icon={<Brain className="size-4" />} title="Memory" desc="What PatchPilot has learned from your plans, answers, rejections and runs. Relevant lessons are added to future plans.">
+        <label className="flex items-center gap-3 text-sm">
+          <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={v.learning} onChange={(e) => set({ learning: e.target.checked })} />
+          Learn from each interaction (uses the fast model; secrets are never stored)
+        </label>
+        <MemoryList />
+      </Section>
+
+      <Section icon={<ScanSearch className="size-4" />} title="Scanning" desc="How PatchPilot looks at your hosts.">
+        <Field label="Scan every (hours)" hint="0 disables scheduled scans.">
+          <input className={`${inputCls} w-32`} type="number" min={0} max={168} value={v.scanIntervalHours} onChange={(e) => set({ scanIntervalHours: Number(e.target.value) })} />
         </Field>
         <Field label="Never touch" hint="Comma-separated container or compose-project names; * wildcards allowed. PatchPilot won't even inspect these.">
           <input className={`${inputCls} font-mono`} placeholder="vaultwarden*, *-prod-db" value={(v.exclude ?? []).join(", ")}
             onChange={(e) => set({ exclude: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
         </Field>
-        <Field label="Scan every (hours)" hint="0 disables scheduled scans.">
-          <input className={`${inputCls} w-32`} type="number" min={0} max={168} value={v.scanIntervalHours} onChange={(e) => set({ scanIntervalHours: Number(e.target.value) })} />
+        <Field label="Compose command" hint="Auto-detects `docker compose` (v2) and falls back to `docker-compose`.">
+          <select className={inputCls} value={v.composeCommand} onChange={(e) => set({ composeCommand: e.target.value })}>
+            <option value="auto">Auto-detect</option><option>docker compose</option><option>docker-compose</option>
+          </select>
         </Field>
       </Section>
 
-      <Section icon={<HardDrive className="size-4" />} title="Backups" desc="Database dumps and volume archives taken before every upgrade.">
-        <Field label="Backup location" hint="Path inside the PatchPilot container; mount a host directory there.">
-          <input className={`${inputCls} font-mono`} value={v.backupDir} onChange={(e) => set({ backupDir: e.target.value })} />
-        </Field>
-      </Section>
+      {me.mode === "selfhosted" && (
+        <Section icon={<HardDrive className="size-4" />} title="Backups" desc="Database dumps and volume archives for the local and SSH hosts. Agents keep backups on their own machine.">
+          <Field label="Backup location" hint="Path inside the PatchPilot container; mount a host directory there.">
+            <input className={`${inputCls} font-mono`} value={v.backupDir} onChange={(e) => set({ backupDir: e.target.value })} />
+          </Field>
+        </Section>
+      )}
 
       <Section icon={<Bell className="size-4" />} title="Notifications" desc="New updates found, upgrades finished, rollbacks.">
         <Field label="Webhook URL" hint="Receives JSON {title, message, text, content}. Works with Discord, Slack, ntfy, Gotify…">
@@ -156,7 +236,7 @@ export function SettingsPage() {
         <Field label="Email address">
           <input className={inputCls} type="email" placeholder="you@example.com" value={v.notifyEmail} onChange={(e) => set({ notifyEmail: e.target.value })} />
         </Field>
-        <Field label="SMTP URL" hint={s.smtpUrlSet ? "An SMTP URL is stored. Enter a new one to replace it." : "e.g. smtps://user:password@smtp.example.com:465 — stored encrypted."}>
+        <Field label="SMTP URL" hint={s.smtpUrlSet ? "An SMTP URL is stored. Enter a new one to replace it." : "e.g. smtps://user:password@smtp.example.com:465 (stored encrypted)."}>
           <input className={`${inputCls} font-mono`} type="password" autoComplete="off" placeholder={s.smtpUrlSet ? "••••••••" : "smtps://…"} value={draft.smtpUrl ?? ""} onChange={(e) => set({ smtpUrl: e.target.value })} />
         </Field>
       </Section>

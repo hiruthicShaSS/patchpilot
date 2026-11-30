@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { Host, RunOptions } from "../host/host.js";
 import type { ContainerInfo, PlanQuestion, PlanStep, RunLogLine, StepStatus, UpgradePlan } from "../shared/types.js";
@@ -38,6 +37,9 @@ export interface RunState {
   rollbackAvailable: boolean;
 }
 
+/** Works for both Windows and POSIX paths (backups may live on an agent's Linux machine). */
+const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
 export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], rollbackAvailable: false });
 
 export interface ExecutorDeps {
@@ -50,6 +52,8 @@ export interface ExecutorDeps {
   answers: Record<string, string>;
   backupDir: string;
   helperImage: string;
+  /** "auto", "docker compose" or "docker-compose". */
+  composeCommand?: string;
   log: (line: Omit<RunLogLine, "seq" | "ts">) => void;
   setStep: (stepId: string, status: StepStatus) => void;
   saveState: (s: RunState) => void;
@@ -108,7 +112,7 @@ export class Executor {
   }
 
   private async composeCmd(): Promise<string[]> {
-    if (!this.compose) this.compose = [...(await composeBinary(this.d.host)), ...projectArgs(this.d.container, (x) => this.d.host.localPath(x))];
+    if (!this.compose) this.compose = [...(await composeBinary(this.d.host, this.d.composeCommand)), ...projectArgs(this.d.container, (x) => this.d.host.localPath(x))];
     return this.compose;
   }
 
@@ -140,10 +144,11 @@ export class Executor {
     });
   }
 
-  private backupFile(stepId: string, name: string, ext: string) {
-    fs.mkdirSync(this.d.backupDir, { recursive: true });
+  private async backupFile(stepId: string, name: string, ext: string) {
+    await this.d.host.mkdirp(this.d.backupDir);
+    const join = this.d.backupDir.startsWith("/") ? path.posix.join : path.join;
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    return path.join(this.d.backupDir, `run${this.d.runId}-${stepId}-${name.replace(/[^\w.-]/g, "_")}-${stamp}.${ext}`);
+    return join(this.d.backupDir, `run${this.d.runId}-${stepId}-${name.replace(/[^\w.-]/g, "_")}-${stamp}.${ext}`);
   }
 
   private async rememberOriginal(file: string) {
@@ -243,18 +248,18 @@ export class Executor {
     const kind = s.backupKind ?? "volume";
     let file: string;
     if (kind === "postgres") {
-      file = this.backupFile(s.id, name, "sql");
+      file = await this.backupFile(s.id, name, "sql");
       await this.must(["docker", "exec", name, "sh", "-c", 'pg_dumpall -U "${POSTGRES_USER:-postgres}" --clean --if-exists'], s.id, "pg_dumpall", { stdoutFile: file, timeoutMs: 3600_000 });
     } else if (kind === "mysql") {
-      file = this.backupFile(s.id, name, "sql");
+      file = await this.backupFile(s.id, name, "sql");
       const script = 'D=mysqldump; command -v mariadb-dump >/dev/null 2>&1 && D=mariadb-dump; P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; exec $D --all-databases --single-transaction --routines --events -uroot ${P:+-p"$P"}';
       await this.must(["docker", "exec", name, "sh", "-c", script], s.id, "mysqldump", { stdoutFile: file, timeoutMs: 3600_000 });
     } else if (kind === "mongo") {
-      file = this.backupFile(s.id, name, "archive.gz");
+      file = await this.backupFile(s.id, name, "archive.gz");
       const script = 'exec mongodump --archive --gzip ${MONGO_INITDB_ROOT_USERNAME:+-u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin}';
       await this.must(["docker", "exec", name, "sh", "-c", script], s.id, "mongodump", { stdoutFile: file, timeoutMs: 3600_000 });
     } else if (kind === "redis") {
-      file = this.backupFile(s.id, name, "rdb.tar");
+      file = await this.backupFile(s.id, name, "rdb.tar");
       const cli = 'redis-cli ${REDIS_PASSWORD:+-a "$REDIS_PASSWORD" --no-auth-warning}';
       const before = (await this.must(["docker", "exec", name, "sh", "-c", `${cli} LASTSAVE`], s.id, "LASTSAVE")).stdout.trim();
       await this.must(["docker", "exec", name, "sh", "-c", `${cli} BGSAVE`], s.id, "BGSAVE");
@@ -269,13 +274,13 @@ export class Executor {
       await this.must(["docker", "cp", `${name}:${dir.replace(/\/$/, "")}/dump.rdb`, "-"], s.id, "Copy dump.rdb", { stdoutFile: file });
     } else {
       const vol = s.volume!;
-      file = this.backupFile(s.id, vol, "tar.gz");
+      file = await this.backupFile(s.id, vol, "tar.gz");
       await this.archiveVolume(t, name, vol, file, s.id);
     }
-    const bytes = fs.existsSync(file) ? fs.statSync(file).size : 0;
-    if (bytes === 0) throw new StepError(`Backup ${path.basename(file)} is empty`);
+    const bytes = await this.d.host.fileSize(file);
+    if (bytes <= 0) throw new StepError(`Backup ${basename(file)} is empty`);
     this.state.backups.push({ stepId: s.id, kind, container: name, volume: s.volume, file, bytes });
-    this.info(`Saved ${path.basename(file)} (${(bytes / 1024 / 1024).toFixed(2)} MB)`, s.id);
+    this.info(`Saved ${basename(file)} (${(bytes / 1024 / 1024).toFixed(2)} MB)`, s.id);
   }
 
   /** Tar a volume through a throwaway helper container. Stateful containers are stopped briefly for a consistent copy. */
@@ -421,11 +426,11 @@ export class Executor {
   /** Replace a volume's contents with an archive. Takes a safety archive of the current contents first. */
   private async restoreVolume(t: ContainerInfo, b: BackupArtifact, stepId: string) {
     const name = await this.containerFor(t);
-    const safety = this.backupFile(`${stepId}-prerestore`, b.volume!, "tar.gz");
+    const safety = await this.backupFile(`${stepId}-prerestore`, b.volume!, "tar.gz");
     const info = await this.inspect(name);
     if (info?.State?.Status === "running") await this.must(["docker", "stop", "-t", "60", name], stepId, "Stop before restore");
     await this.must(["docker", "run", "--rm", "-v", `${b.volume}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Safety archive", { stdoutFile: safety });
-    this.info(`Current contents saved to ${path.basename(safety)} before restoring.`, stepId);
+    this.info(`Current contents saved to ${basename(safety)} before restoring.`, stepId);
     await this.must(["docker", "run", "--rm", "-i", "-v", `${b.volume}:/data`, this.d.helperImage, "sh", "-c", "find /data -mindepth 1 -delete && tar xzf - -C /data"], stepId, "Restore volume", { stdinFile: b.file });
   }
 
@@ -453,7 +458,7 @@ export class Executor {
       }
       if (t.service) await this.sh([...(await this.composeCmd()), "stop", t.service], rid);
       await this.restoreVolume(t, b, rid);
-      this.info(`Restored ${b.volume} from ${path.basename(b.file)}`, rid);
+      this.info(`Restored ${b.volume} from ${basename(b.file)}`, rid);
       if (t.service && !services.includes(t.service)) services.push(t.service);
     }
     if (services.length) {

@@ -1,11 +1,9 @@
-import { getSetting } from "./db.js";
-import { decrypt } from "./crypto.js";
-import { getSettings } from "./settings.js";
+import { getSettings, getSmtpUrl } from "./settings.js";
 import { log } from "./log.js";
 
-/** Send a notification to the configured webhook and/or email. Failures are logged, never thrown. */
-export async function notify(subject: string, body: string): Promise<void> {
-  const s = getSettings();
+/** Send a notification to the account's webhook and/or email. Failures are logged, never thrown. */
+export async function notify(accountId: number, subject: string, body: string): Promise<void> {
+  const s = getSettings(accountId);
   if (s.notifyWebhook) {
     try {
       await fetch(s.notifyWebhook, {
@@ -19,8 +17,7 @@ export async function notify(subject: string, body: string): Promise<void> {
       log.warn("Webhook notification failed", e);
     }
   }
-  const enc = getSetting("smtp_url_enc");
-  const smtpUrl = enc ? decrypt(enc) : process.env.PATCHPILOT_SMTP_URL;
+  const smtpUrl = getSmtpUrl(accountId);
   if (s.notifyEmail && smtpUrl) {
     try {
       const nodemailer = await import("nodemailer");

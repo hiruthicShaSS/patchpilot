@@ -160,6 +160,7 @@ export interface EvidenceSource {
 
 export interface PlanRecord {
   id: number;
+  hostId: number;
   containerName: string;
   project?: string;
   service?: string;
@@ -184,6 +185,7 @@ export type StepStatus = "pending" | "running" | "ok" | "failed" | "skipped" | "
 
 export interface RunRecord {
   id: number;
+  hostId: number;
   planId: number;
   containerName: string;
   status: "running" | "succeeded" | "failed" | "rolled_back" | "rolling_back";
@@ -219,8 +221,47 @@ export interface PublicSettings {
   notifyWebhook: string;
   smtpUrlSet: boolean;
   backupDir: string;
-  hostMode: "local" | "ssh";
-  sshTarget: string;
   composeCommand: string;
   exclude: string[];
+  /** Free text the user wants every plan to respect (maintenance windows, preferences, conventions). */
+  aboutYou: string;
+  /** Learn from plans, answers and runs and feed the lessons back into future plans. */
+  learning: boolean;
+}
+
+export interface AccountInfo {
+  id: number;
+  email: string;
+  name?: string;
+  createdAt: string;
+}
+
+export type HostKind = "local" | "ssh" | "agent";
+export interface HostInfo {
+  id: number;
+  name: string;
+  kind: HostKind;
+  sshTarget?: string;
+  /** Agent-reported details: version, hostname, docker version, backup dir, helper image. */
+  info: { version?: string; hostname?: string; docker?: string; compose?: string; backupDir?: string; helperImage?: string; readOnly?: boolean };
+  lastSeen?: string;
+  createdAt: string;
+  online?: boolean;
+}
+
+export interface MemoryEntry {
+  id: number;
+  /** "global", "image:<repo>" or "project:<name>". */
+  scope: string;
+  text: string;
+  source: "user" | "learned" | "answer";
+  createdAt: string;
+}
+
+export interface MeResponse {
+  mode: "selfhosted" | "managed";
+  account: AccountInfo | null;
+  authRequired: boolean;
+  signupOpen: boolean;
+  hosts: HostInfo[];
 }

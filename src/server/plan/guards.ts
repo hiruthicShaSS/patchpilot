@@ -10,7 +10,7 @@ import type {
 } from "../shared/types.js";
 import { STEP_TYPES } from "../shared/types.js";
 import { repoOf, withTag } from "../registry/ref.js";
-import { isMajorJump } from "../versions/semver.js";
+import { isMajorJump, parseTag } from "../versions/semver.js";
 
 export interface PlanContext {
   container: ContainerInfo;
@@ -44,6 +44,42 @@ export const FORBIDDEN: Array<[RegExp, string]> = [
 ];
 
 const DB_KINDS = new Set(["postgres", "mysql", "mariadb", "mongo"]);
+
+/** Type-specific fields each step type may carry. */
+const STEP_FIELDS: Record<string, string[]> = {
+  backup: ["backupKind", "volume", "insertedByGuard"],
+  edit_compose: ["image", "envSet", "volumeSwap", "insertedByGuard"],
+  pull: ["insertedByGuard"],
+  recreate: ["insertedByGuard"],
+  exec: ["command", "timeoutSec", "requiresApproval"],
+  wait_healthy: ["timeoutSec", "insertedByGuard"],
+  verify_http: ["url", "expectStatus", "timeoutSec"],
+  restore: ["backupStepId", "backupKind", "volume"],
+  ask_user: ["questionId"],
+};
+
+/**
+ * Health checks run inside the target's network namespace, so a URL using a host-published port
+ * (127.0.0.1:18080 -> 80) must be rewritten to the container port.
+ */
+export function containerUrl(url: string, c: ContainerInfo): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(u.hostname)) return null;
+  for (const p of c.ports) {
+    const m = /(?:^|:)(\d+)->(\d+)\//.exec(p);
+    if (m && m[1] === (u.port || (u.protocol === "https:" ? "443" : "80")) && m[1] !== m[2]) {
+      u.hostname = "localhost";
+      u.port = m[2]!;
+      return u.toString();
+    }
+  }
+  return null;
+}
 const RISK_ORDER: Risk[] = ["safe", "needs_backup", "manual_steps", "blocked"];
 export const maxRisk = (a: Risk, b: Risk): Risk => (RISK_ORDER.indexOf(a) >= RISK_ORDER.indexOf(b) ? a : b);
 const ANSWER_RE = /\{\{answer:([\w-]+)\}\}/g;
@@ -129,6 +165,15 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
     err(`${c.name} is not managed by Docker Compose, so PatchPilot cannot edit and recreate it safely.`);
   }
 
+  // 0. Drop fields that don't belong to a step's type (models like to fill every optional field).
+  for (const s of all()) {
+    const allowed = new Set(["id", "type", "title", "why", "verify", "service", "container", ...(STEP_FIELDS[s.type] ?? [])]);
+    for (const k of Object.keys(s) as Array<keyof PlanStep>) {
+      const v = s[k];
+      if (!allowed.has(k) || v === "" || v === null || (Array.isArray(v) && !v.length)) delete s[k];
+    }
+  }
+
   // 1. Whitelisted step types and destructive commands.
   for (const s of all()) {
     if (!(STEP_TYPES as readonly string[]).includes(s.type)) err(`Step type "${s.type}" is not allowed.`, s.id);
@@ -190,7 +235,7 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
           if (PLACEHOLDER_VALUE.test(e.value.trim())) err(`${e.name} is set to a placeholder ("${e.value}"); it must come from a question.`, s.id);
           for (const m of e.value.matchAll(ANSWER_RE)) if (!questionIds.has(m[1]!)) err(`${e.name} references unknown question ${m[1]}.`, s.id);
         }
-        if (s.volumeSwap && target && !target.mounts.some((m) => m.name === s.volumeSwap!.from || m.name?.endsWith(`_${s.volumeSwap!.from}`)))
+        if (s.volumeSwap && target && !plan.rollback.includes(s) && !target.mounts.some((m) => m.name === s.volumeSwap!.from || m.name?.endsWith(`_${s.volumeSwap!.from}`)))
           err(`Volume swap source ${s.volumeSwap.from} is not mounted by ${target.name}.`, s.id);
         break;
       }
@@ -200,6 +245,13 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
         break;
       case "verify_http":
         if (!s.url || !/^https?:\/\//.test(s.url)) err(`verify_http "${s.title}" needs an http(s) URL.`, s.id);
+        else if (target) {
+          const inside = containerUrl(s.url, target);
+          if (inside) {
+            fixed(`Health URL ${s.url} uses a host-published port; checking ${inside} inside the container instead.`, s.id);
+            s.url = inside;
+          }
+        }
         break;
       case "restore":
         if (!s.backupStepId || !allBackupIds.has(s.backupStepId)) err(`restore "${s.title}" must reference a backup step.`, s.id);
@@ -282,6 +334,19 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
     }
     if (!plan.steps.some((s) => (s.type === "restore" || s.type === "exec") && isTarget(s)) && dbKind === "postgres") {
       err("PostgreSQL major upgrade has no step that restores the dump into the new version.");
+    }
+  }
+
+  // 6b. Known trap: official postgres images >= 18 moved PGDATA to /var/lib/postgresql/<major>/docker.
+  // A volume still mounted at /var/lib/postgresql/data would silently stop holding the data.
+  if (dbKind === "postgres" && tagChanges) {
+    const fromMajor = parseTag(ctx.fromTag)?.nums[0] ?? 0;
+    const toMajor = parseTag(ctx.toTag)?.nums[0] ?? 0;
+    const oldStyleMount = c.mounts.some((m) => m.destination.replace(/\/$/, "") === "/var/lib/postgresql/data");
+    const edit = plan.steps.find((s) => s.type === "edit_compose" && isTarget(s) && s.image);
+    if (fromMajor < 18 && toMajor >= 18 && oldStyleMount && edit && !edit.envSet?.some((e) => e.name === "PGDATA")) {
+      edit.envSet = [...(edit.envSet ?? []), { name: "PGDATA", value: "/var/lib/postgresql/data" }];
+      fixed("PostgreSQL 18+ images store data under /var/lib/postgresql/<major>/docker; pinned PGDATA to the mounted /var/lib/postgresql/data so the volume keeps holding the data.", edit.id);
     }
   }
 

@@ -130,6 +130,8 @@ export function PlanPage() {
   const [ack, setAck] = useState({ exec: false, manual: false });
   const [busy, setBusy] = useState<"" | "approve" | "reject" | "retry">("");
   const [showRollback, setShowRollback] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
 
   const load = () => api.plan(id).then(setP).catch((e) => setErr(e.message));
   useEffect(() => {
@@ -162,7 +164,7 @@ export function PlanPage() {
         const run = await api.approve(id, { acknowledgeExec: ack.exec, acknowledgeManual: ack.manual });
         nav(`/runs/${run.id}`);
       } else if (kind === "reject") {
-        await api.reject(id);
+        await api.reject(id, reason || undefined);
         nav("/");
       } else {
         await api.retry(id);
@@ -300,15 +302,26 @@ export function PlanPage() {
               )}
               {err && <span className="text-bad">{err}</span>}
             </div>
-            <Button variant="ghost" loading={busy === "reject"} onClick={() => act("reject")} icon={<X className="size-4" />}>Reject</Button>
-            <Button variant="primary" loading={busy === "approve"} icon={<Sparkles className="size-4" />}
-              disabled={p.status !== "ready" || (hasExec && !ack.exec) || (needsManual && !ack.manual)} onClick={() => act("approve")}>
-              Approve & run
-            </Button>
+            {rejecting ? (
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <input autoFocus className={cx(inputCls, "min-w-64 flex-1")} value={reason} onChange={(e) => setReason(e.target.value)}
+                  placeholder="Why? (optional; PatchPilot remembers this for future plans)" />
+                <Button variant="ghost" onClick={() => setRejecting(false)}>Cancel</Button>
+                <Button variant="danger" loading={busy === "reject"} onClick={() => act("reject")}>Reject plan</Button>
+              </div>
+            ) : (
+              <>
+                <Button variant="ghost" onClick={() => setRejecting(true)} icon={<X className="size-4" />}>Reject</Button>
+                <Button variant="primary" loading={busy === "approve"} icon={<Sparkles className="size-4" />}
+                  disabled={p.status !== "ready" || (hasExec && !ack.exec) || (needsManual && !ack.manual)} onClick={() => act("approve")}>
+                  Approve & run
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}
-      {p.status === "approved" && <Card><p className="text-sm">This plan was approved. <Link className="text-accent" to="/history">See its run in History →</Link></p></Card>}
+      {p.status === "approved" && <Card><p className="text-sm">This plan was approved. <Link className="text-accent" to={p.runId ? `/runs/${p.runId}` : "/history"}>Open its run →</Link></p></Card>}
       {p.status === "rejected" && <Card><p className="text-sm text-muted">This plan was rejected.</p></Card>}
     </div>
   );

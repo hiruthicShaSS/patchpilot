@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+
 import os from "node:os";
 import path from "node:path";
 import { Executor, type RunState } from "../src/server/exec/executor.js";
@@ -60,6 +61,12 @@ class FakeHost implements Host {
   }
   localPath(p: string) {
     return p;
+  }
+  async fileSize(p: string) {
+    return fs.existsSync(p) ? fs.statSync(p).size : -1;
+  }
+  async mkdirp(p: string) {
+    fs.mkdirSync(p, { recursive: true });
   }
 }
 

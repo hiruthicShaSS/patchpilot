@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, Play, RefreshCw, Search, Sparkles } from "lucide-react";
 import { api, type ScanContainer, type ScanResponse } from "../api";
 import { Badge, Button, Card, Empty, RiskBadge, Spinner, cx, inputCls, timeAgo } from "../ui";
+import { useSession } from "../session";
 
 type Filter = "updates" | "all" | "untracked" | "current";
 
@@ -51,6 +52,23 @@ function PlanButton({ c, busy, onPlan }: { c: ScanContainer; busy: boolean; onPl
 }
 
 export function Dashboard() {
+  const { host } = useSession();
+  if (!host) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <Card>
+          <Empty icon={<Boxes className="size-8" />} title="Connect your first Docker host">
+            Install the lightweight PatchPilot agent on any machine that runs Docker. It connects out to PatchPilot; no ports to open.
+            <div className="mt-4"><Link to="/hosts"><Button variant="primary">Add a host</Button></Link></div>
+          </Empty>
+        </Card>
+      </div>
+    );
+  }
+  return <HostDashboard key={host.id} hostId={host.id} />;
+}
+
+function HostDashboard({ hostId }: { hostId: number }) {
   const [data, setData] = useState<ScanResponse | null>(null);
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState<Filter>("updates");
@@ -59,7 +77,7 @@ export function Dashboard() {
   const [keySet, setKeySet] = useState(true);
   const nav = useNavigate();
 
-  const load = useCallback(() => api.scan().then(setData).catch((e) => setErr(e.message)), []);
+  const load = useCallback(() => api.scan(hostId).then(setData).catch((e) => setErr(e.message)), [hostId]);
   useEffect(() => {
     void load();
     api.settings().then((s) => setKeySet(s.geminiKeySet)).catch(() => {});
@@ -98,7 +116,12 @@ export function Dashboard() {
 
   async function scanNow() {
     setErr("");
-    await api.startScan().catch((e) => setErr(e.message));
+    try {
+      await api.startScan(hostId);
+    } catch (e) {
+      setErr((e as Error).message);
+      return;
+    }
     setData((d) => (d ? { ...d, scanning: true } : d));
     setTimeout(load, 500);
   }
@@ -107,7 +130,7 @@ export function Dashboard() {
     setPlanning(c.name);
     setErr("");
     try {
-      const p = await api.createPlan(c.name, to);
+      const p = await api.createPlan(hostId, c.name, to);
       nav(`/plans/${p.id}`);
     } catch (e) {
       setErr((e as Error).message);
@@ -132,10 +155,12 @@ export function Dashboard() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Containers</h1>
           <p className="mt-1 text-sm text-muted">
-            {data?.scan ? <>Last scan {timeAgo(data.scan.finishedAt)} on <span className="font-mono">{data.scan.host}</span> · {containers.length} containers</> : "No scan yet"}
+            {data?.host && <span className="font-medium text-fg">{data.host.name}</span>}
+            {data?.host && data.host.online === false && <Badge tone="warn" className="ml-2">agent offline</Badge>}
+            {data?.scan ? <> · last scan {timeAgo(data.scan.finishedAt)} · {containers.length} containers</> : " · no scan yet"}
           </p>
         </div>
-        <Button variant="primary" icon={<RefreshCw className={cx("size-4", data?.scanning && "animate-spin")} />} disabled={data?.scanning} onClick={scanNow}>
+        <Button variant="primary" icon={<RefreshCw className={cx("size-4", data?.scanning && "animate-spin")} />} disabled={data?.scanning || data?.host.online === false} onClick={scanNow}>
           {data?.scanning ? "Scanning…" : "Scan now"}
         </Button>
       </div>

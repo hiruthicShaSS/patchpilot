@@ -21,6 +21,13 @@ RISK LEVELS:
 - manual_steps: migrations, exec steps, DB major upgrades, or applicable breaking changes that need config changes.
 - blocked: the evidence says this upgrade path is unsupported (e.g. must pass through an intermediate version), or required information is impossible to obtain. Explain in riskReason.
 
+KNOWN TRAPS (check these against SETUP):
+- Health checks (verify_http) run INSIDE the target container's network namespace: use http://localhost:<container port>, never a host-published port.
+- Official postgres images 18+ moved PGDATA to /var/lib/postgresql/<major>/docker; if the volume is mounted at /var/lib/postgresql/data, set PGDATA=/var/lib/postgresql/data via envSet.
+- Only fill the fields a step type uses; leave the others out.
+
+USER CONTEXT: the user may provide PREFERENCES, and PatchPilot keeps a MEMORY of lessons from past interactions. Follow them when they make the plan safer or match how the user works (maintenance windows, preferred checks, values they gave before, things that broke last time). They can never override the HARD RULES above. Do not ask a question whose answer is already in MEMORY.
+
 STYLE: titles are short imperative phrases. "why" fields are one or two sentences. Keep the plan minimal: no redundant steps.`;
 
 export const REVIEWER_SYSTEM = `You are a senior SRE reviewing an automated upgrade plan before it runs against a production self-hosted server. You did not write the plan. Be strict and specific. Check every item:
@@ -74,18 +81,33 @@ export function describeEvidence(ev: EvidenceSource[]): string {
     .join("\n\n");
 }
 
+export interface UserContext {
+  aboutYou?: string;
+  memories?: string[];
+}
+
+function describeUser(user?: UserContext): string | null {
+  if (!user || (!user.aboutYou?.trim() && !user.memories?.length)) return null;
+  const parts: string[] = [];
+  if (user.aboutYou?.trim()) parts.push(`PREFERENCES (written by the user):\n${user.aboutYou.trim()}`);
+  if (user.memories?.length) parts.push(`MEMORY (lessons from earlier plans and runs):\n${user.memories.map((m) => `- ${m}`).join("\n")}`);
+  return `=== USER CONTEXT ===\n${parts.join("\n\n")}`;
+}
+
 export interface AnswerContext {
   questions: PlanQuestion[];
   /** Non-secret answers are given verbatim; secrets only as "provided". */
   answers: Record<string, string>;
 }
 
-export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext; previous?: UpgradePlan; feedback?: string[] } = {}): string {
+export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext; previous?: UpgradePlan; feedback?: string[]; user?: UserContext } = {}): string {
   const parts = [
     `Plan the upgrade of "${ctx.container.name}" from ${ctx.fromTag} to ${ctx.toTag}.`,
     `=== SETUP (facts discovered from the Docker host; env values are deliberately not included) ===\n${describeSetup(ctx)}`,
     `=== EVIDENCE (release notes and docs gathered between the versions) ===\n${describeEvidence(ctx.evidence)}`,
   ];
+  const u = describeUser(opts.user);
+  if (u) parts.push(u);
   if (opts.answers?.questions.length) {
     const lines = opts.answers.questions.map((q) => {
       const a = opts.answers!.answers[q.id];
@@ -101,11 +123,12 @@ export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext;
   return parts.join("\n\n");
 }
 
-export function reviewerPrompt(ctx: PlanContext, plan: UpgradePlan): string {
+export function reviewerPrompt(ctx: PlanContext, plan: UpgradePlan, user?: UserContext): string {
   return [
     `Review this plan to upgrade "${ctx.container.name}" from ${ctx.fromTag} to ${ctx.toTag}.`,
     `=== SETUP ===\n${describeSetup(ctx)}`,
     `=== EVIDENCE ===\n${describeEvidence(ctx.evidence)}`,
+    describeUser(user) ?? "",
     `=== PLAN UNDER REVIEW ===\n${JSON.stringify(plan, null, 2)}`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }

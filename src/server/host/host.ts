@@ -36,6 +36,21 @@ export interface Host {
   exists(path: string): Promise<boolean>;
   /** Translate a path from compose labels into the path to pass to commands on this host. */
   localPath(path: string): string;
+  /** Size of a backup file (where stdoutFile/stdinFile live for this host), -1 if missing. */
+  fileSize(path: string): Promise<number>;
+  mkdirp(path: string): Promise<void>;
+  /** Agents keep backups on their own machine and bring their own helper image. */
+  readonly backupDir?: string;
+  readonly helperImage?: string;
+}
+
+/** Backup files for local and SSH hosts live on the PatchPilot server itself. */
+async function localFileSize(p: string) {
+  try {
+    return (await fs.stat(p)).size;
+  } catch {
+    return -1;
+  }
 }
 
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -102,6 +117,12 @@ export class LocalHost implements Host {
   localPath(p: string) {
     return mapHostPath(p);
   }
+  fileSize(p: string) {
+    return localFileSize(p);
+  }
+  async mkdirp(p: string) {
+    await fs.mkdir(p, { recursive: true });
+  }
   run(argv: string[], opts?: RunOptions) {
     return spawnCollect(argv[0]!, argv.slice(1), opts);
   }
@@ -138,6 +159,12 @@ export class SshHost implements Host {
   }
   localPath(p: string) {
     return p;
+  }
+  fileSize(p: string) {
+    return localFileSize(p);
+  }
+  async mkdirp(p: string) {
+    await fs.mkdir(p, { recursive: true });
   }
   private sshArgs(remote: string) {
     // Reuse one connection for the many short commands a scan makes (not supported by Windows OpenSSH).

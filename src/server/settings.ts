@@ -1,11 +1,13 @@
-import { getSetting, setSetting } from "./db.js";
-import { DEFAULT_FAST_MODEL, DEFAULT_PLAN_MODEL, getApiKey } from "./llm/gemini.js";
-import { encrypt } from "./crypto.js";
+import path from "node:path";
+import { getHostRecord, getSetting, setSetting, type HostRecord } from "./db.js";
+import { DEFAULT_FAST_MODEL, DEFAULT_PLAN_MODEL } from "./llm/gemini.js";
+import { decrypt, encrypt } from "./crypto.js";
 import type { PublicSettings } from "./shared/types.js";
 import { LocalHost, SshHost, type Host } from "./host/host.js";
-import path from "node:path";
 import { config } from "./config.js";
+import { agentHostFor } from "./agent/hub.js";
 
+/** Per-account settings. Hosts (local / SSH / agent) are separate records. */
 export interface Settings {
   planModel: string;
   fastModel: string;
@@ -13,12 +15,12 @@ export interface Settings {
   notifyEmail: string;
   notifyWebhook: string;
   backupDir: string;
-  hostMode: "local" | "ssh";
-  sshTarget: string;
   /** "auto", "docker compose" or "docker-compose". */
   composeCommand: string;
   /** Container or compose-project name patterns PatchPilot must never inspect or touch. */
   exclude: string[];
+  aboutYou: string;
+  learning: boolean;
 }
 
 const DEFAULTS: Settings = {
@@ -28,50 +30,97 @@ const DEFAULTS: Settings = {
   notifyEmail: "",
   notifyWebhook: "",
   backupDir: process.env.PATCHPILOT_BACKUP_DIR ?? path.join(config.dataDir, "backups"),
-  hostMode: (process.env.PATCHPILOT_HOST_MODE as "local" | "ssh") ?? "local",
-  sshTarget: process.env.PATCHPILOT_SSH_TARGET ?? "",
   composeCommand: process.env.PATCHPILOT_COMPOSE ?? "auto",
   exclude: (process.env.PATCHPILOT_EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  aboutYou: "",
+  learning: true,
 };
 
-export function getSettings(): Settings {
-  const raw = getSetting("settings");
-  return { ...DEFAULTS, ...(raw ? (JSON.parse(raw) as Partial<Settings>) : {}) };
+const key = (accountId: number, k: string) => `a${accountId}:${k}`;
+
+export function getSettings(accountId: number): Settings {
+  const raw = getSetting(key(accountId, "settings"));
+  const s = { ...DEFAULTS, ...(raw ? (JSON.parse(raw) as Partial<Settings>) : {}) };
+  // Env excludes always apply on top of saved ones (operators can protect containers globally).
+  s.exclude = [...new Set([...DEFAULTS.exclude, ...s.exclude])];
+  return s;
 }
 
-export function saveSettings(patch: Partial<Settings> & { smtpUrl?: string | null }) {
-  const cur = getSettings();
+export function saveSettings(accountId: number, patch: Partial<Settings> & { smtpUrl?: string | null }) {
+  const cur = getSettings(accountId);
   const { smtpUrl, ...rest } = patch;
   const next: Settings = { ...cur };
   for (const k of Object.keys(DEFAULTS) as Array<keyof Settings>) {
     if (rest[k] !== undefined) (next as any)[k] = rest[k];
   }
   next.scanIntervalHours = Math.max(0, Math.min(168, Number(next.scanIntervalHours) || 0));
-  if (next.hostMode !== "ssh") next.hostMode = "local";
   next.exclude = (next.exclude ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 100);
-  if (next.sshTarget && !/^[\w.@-]+(:\d+)?$/.test(next.sshTarget)) throw new Error("SSH target must look like user@host");
-  setSetting("settings", JSON.stringify(next));
-  if (smtpUrl !== undefined) setSetting("smtp_url_enc", smtpUrl ? encrypt(smtpUrl) : null);
+  next.aboutYou = String(next.aboutYou ?? "").slice(0, 4000);
+  // Tenants of a managed instance must not choose where the server writes files.
+  if (config.mode === "managed") next.backupDir = cur.backupDir;
+  setSetting(key(accountId, "settings"), JSON.stringify(next));
+  if (smtpUrl !== undefined) setSetting(key(accountId, "smtp_url_enc"), smtpUrl ? encrypt(smtpUrl) : null);
 }
 
-export function publicSettings(): PublicSettings {
-  const s = getSettings();
-  const key = getApiKey();
+// ---------- Gemini key (per account) ----------
+export function getApiKey(accountId: number): { key: string; source: "env" | "stored" } | null {
+  const stored = getSetting(key(accountId, "gemini_key_enc"));
+  if (stored) {
+    try {
+      return { key: decrypt(stored), source: "stored" };
+    } catch {
+      /* secret rotated; fall through */
+    }
+  }
+  // The operator's env key is only shared in self-hosted mode; managed tenants bring their own.
+  if (config.mode === "selfhosted" && config.geminiKeyEnv) return { key: config.geminiKeyEnv, source: "env" };
+  return null;
+}
+
+export function storeApiKey(accountId: number, k: string | null) {
+  setSetting(key(accountId, "gemini_key_enc"), k ? encrypt(k.trim()) : null);
+  setSetting(key(accountId, "gemini_key_hint"), k ? `…${k.trim().slice(-4)}` : null);
+}
+
+export function getSmtpUrl(accountId: number): string | undefined {
+  const enc = getSetting(key(accountId, "smtp_url_enc"));
+  if (enc) return decrypt(enc);
+  return config.mode === "selfhosted" ? process.env.PATCHPILOT_SMTP_URL : undefined;
+}
+
+export function publicSettings(accountId: number): PublicSettings {
+  const s = getSettings(accountId);
+  const k = getApiKey(accountId);
   return {
     ...s,
-    geminiKeySet: Boolean(key),
-    geminiKeySource: key?.source ?? null,
-    geminiKeyHint: key?.source === "stored" ? getSetting("gemini_key_hint") : key ? `…${key.key.slice(-4)}` : undefined,
-    smtpUrlSet: Boolean(getSetting("smtp_url_enc") || process.env.PATCHPILOT_SMTP_URL),
+    geminiKeySet: Boolean(k),
+    geminiKeySource: k?.source ?? null,
+    geminiKeyHint: k?.source === "stored" ? getSetting(key(accountId, "gemini_key_hint")) : k ? `…${k.key.slice(-4)}` : undefined,
+    smtpUrlSet: Boolean(getSmtpUrl(accountId)),
   };
 }
 
-let cachedHost: { key: string; host: Host } | null = null;
-export function getHost(): Host {
-  const s = getSettings();
-  const key = `${s.hostMode}:${s.sshTarget}`;
-  if (cachedHost?.key !== key) {
-    cachedHost = { key, host: s.hostMode === "ssh" && s.sshTarget ? new SshHost(s.sshTarget) : new LocalHost() };
+// ---------- hosts ----------
+const hostCache = new Map<number, { sig: string; host: Host }>();
+
+/** The Host implementation for a host record (local socket, SSH, or a connected agent). */
+export function hostFor(rec: HostRecord): Host {
+  if (rec.kind === "agent") {
+    const h = agentHostFor(rec.id);
+    if (!h) throw Object.assign(new Error(`Agent "${rec.name}" is offline.`), { statusCode: 409 });
+    return h;
   }
-  return cachedHost.host;
+  if (rec.kind === "local" && config.mode === "managed") throw new Error("Local Docker access is disabled in managed mode.");
+  const sig = `${rec.kind}:${rec.sshTarget ?? ""}`;
+  const cached = hostCache.get(rec.id);
+  if (cached?.sig === sig) return cached.host;
+  const host = rec.kind === "ssh" && rec.sshTarget ? new SshHost(rec.sshTarget) : new LocalHost();
+  hostCache.set(rec.id, { sig, host });
+  return host;
+}
+
+export function getHostById(hostId: number): { rec: HostRecord; host: Host } {
+  const rec = getHostRecord(hostId);
+  if (!rec) throw Object.assign(new Error("Host not found"), { statusCode: 404 });
+  return { rec, host: hostFor(rec) };
 }
