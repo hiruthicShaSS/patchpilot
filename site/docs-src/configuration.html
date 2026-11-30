@@ -1,0 +1,42 @@
+<!-- title: Configuration; lede: Every environment variable the PatchPilot server reads. Most settings can also be changed per account in the UI. -->
+<h2>Server</h2>
+<table>
+  <tr><th>Variable</th><th>Default</th><th></th></tr>
+  <tr><td><code>PATCHPILOT_SECRET</code></td><td>generated into the data dir</td><td>Encrypts stored keys, SMTP URLs and answers (AES-256-GCM via scrypt). Set it explicitly and keep it safe.</td></tr>
+  <tr><td><code>PATCHPILOT_MODE</code></td><td><code>selfhosted</code></td><td><code>managed</code> enables sign-up accounts and agent-only hosts.</td></tr>
+  <tr><td><code>PATCHPILOT_PASSWORD</code></td><td></td><td>Self-hosted: password for the UI.</td></tr>
+  <tr><td><code>PATCHPILOT_SIGNUP</code></td><td><code>open</code></td><td>Managed: <code>closed</code> allows only existing accounts (the first account can always sign up).</td></tr>
+  <tr><td><code>PATCHPILOT_PUBLIC_URL</code></td><td>from the request</td><td>Base URL shown in agent install commands.</td></tr>
+  <tr><td><code>PATCHPILOT_AGENT_IMAGE</code></td><td><code>patchpilot:latest</code></td><td>Image shown in agent install commands.</td></tr>
+  <tr><td><code>PORT</code> / <code>HOST</code></td><td><code>8787</code> / <code>0.0.0.0</code></td><td></td></tr>
+  <tr><td><code>PATCHPILOT_DATA_DIR</code></td><td><code>/data</code></td><td>SQLite database and generated secret.</td></tr>
+</table>
+
+<h2>Planning</h2>
+<table>
+  <tr><th>Variable</th><th>Default</th><th></th></tr>
+  <tr><td><code>GEMINI_API_KEY</code></td><td></td><td>Self-hosted only: used when no key is saved in Settings. Managed tenants always bring their own.</td></tr>
+  <tr><td><code>PATCHPILOT_PLAN_MODEL</code></td><td><code>gemini-3.1-pro-preview</code></td><td>Falls back to other current models if unavailable for your key.</td></tr>
+  <tr><td><code>PATCHPILOT_FAST_MODEL</code></td><td><code>gemini-3.8-flash</code></td><td>Distils memory lessons.</td></tr>
+  <tr><td><code>GITHUB_TOKEN</code></td><td></td><td>Raises the GitHub API rate limit for release-note research (no scopes needed).</td></tr>
+</table>
+
+<h2>Docker access (self-hosted)</h2>
+<table>
+  <tr><th>Variable</th><th>Default</th><th></th></tr>
+  <tr><td><code>PATCHPILOT_STACKS_DIR</code></td><td><code>/srv</code></td><td>Compose file: the folder mounted at the same path.</td></tr>
+  <tr><td><code>PATCHPILOT_PATH_MAP</code></td><td></td><td><code>&lt;host prefix&gt;=&lt;container prefix&gt;,…</code> when paths can't match.</td></tr>
+  <tr><td><code>PATCHPILOT_EXCLUDE</code></td><td></td><td>Name patterns never inspected or touched, added to every account's list.</td></tr>
+  <tr><td><code>PATCHPILOT_BACKUP_DIR</code></td><td><code>/data/backups</code></td><td>Backups for local and SSH hosts.</td></tr>
+  <tr><td><code>PATCHPILOT_COMPOSE</code></td><td><code>auto</code></td><td><code>docker compose</code> or <code>docker-compose</code>.</td></tr>
+  <tr><td><code>PATCHPILOT_SCAN_INTERVAL_HOURS</code></td><td><code>12</code></td><td>Default scan interval; <code>0</code> disables.</td></tr>
+  <tr><td><code>PATCHPILOT_HELPER_IMAGE</code></td><td>its own image</td><td>Image for tar and wget helper containers.</td></tr>
+</table>
+
+<h2>Notifications</h2>
+<table>
+  <tr><th>Variable</th><th></th></tr>
+  <tr><td><code>PATCHPILOT_SMTP_URL</code></td><td>Self-hosted default SMTP URL, e.g. <code>smtps://user:pass@smtp.example.com:465</code>. Can be set per account in Settings.</td></tr>
+  <tr><td><code>PATCHPILOT_MAIL_FROM</code></td><td>Sender address.</td></tr>
+</table>
+<p>Webhooks are configured per account in Settings and receive <code>{title, message, text, content}</code>, which works with Discord, Slack, ntfy and Gotify.</p>

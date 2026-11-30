@@ -14,6 +14,7 @@ import { activeRunId, approveAndRun, rollbackRun, runEvents } from "./runs.js";
 import { listModels } from "./llm/gemini.js";
 import { getApiKey, getHostById, publicSettings, saveSettings, storeApiKey } from "./settings.js";
 import { previewPlan } from "./exec/preview.js";
+import { availableVersions } from "./versions/available.js";
 import { acceptAgent, hashToken, isAgentOnline, newAgentToken } from "./agent/hub.js";
 import type { HostInfo, MeResponse, RunEvent } from "./shared/types.js";
 
@@ -249,6 +250,17 @@ export async function registerRoutes(app: FastifyInstance) {
     getHostById(h.id); // 409 if the agent is offline
     scan(h.id).catch(() => {});
     return reply.code(202).send({ scanning: true });
+  });
+
+  app.get("/api/hosts/:id/containers/:name/versions", async (req) => {
+    const h = ownHost(req, idParam(req));
+    const { name } = req.params as { name: string };
+    const { pre } = req.query as { pre?: string };
+    const found = findContainer(h.id, name);
+    if (!found) throw httpError(404, "Container not in the latest scan");
+    const v = await availableVersions(found.container, pre === "1");
+    const plans = listPlans([h.id], 300).filter((p) => p.containerName === name && p.fromTag === found.container.tag && p.status !== "rejected");
+    return { ...v, plans: plans.map((p) => ({ id: p.id, toTag: p.toTag, status: p.status, risk: p.plan?.risk })) };
   });
 
   // ---------- plans ----------

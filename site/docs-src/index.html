@@ -1,0 +1,31 @@
+<!-- title: Getting started; lede: PatchPilot finds outdated Docker containers, plans a safe upgrade for your exact setup, and runs it with backups and automatic rollback. Here's how to get going in five minutes. -->
+<h2>Pick how you want to run it</h2>
+<table>
+  <tr><th></th><th>Managed</th><th>Self-hosted</th></tr>
+  <tr><td>What you install</td><td>One agent container per Docker machine</td><td>One PatchPilot container (server + UI)</td></tr>
+  <tr><td>Network</td><td>Agent connects <strong>out</strong> over HTTPS/WebSocket; nothing inbound</td><td>Runs next to your stacks; reachable only where you expose it</td></tr>
+  <tr><td>Data</td><td>Plans and run logs on the managed server; backups stay on your machine</td><td>Everything on your machine (SQLite)</td></tr>
+  <tr><td>Gemini key</td><td>Your own, stored encrypted per account</td><td>Your own, in Settings or <code>GEMINI_API_KEY</code></td></tr>
+  <tr><td>Multiple machines</td><td>Yes, one agent each</td><td>Yes: local socket, SSH hosts, or agents</td></tr>
+</table>
+
+<h2>Managed in three steps</h2>
+<ol>
+  <li><a href="/app/?signup">Create an account</a> and paste a Gemini API key from <a href="https://aistudio.google.com/apikey">Google AI Studio</a> under <strong>Settings</strong>. Click <strong>Test key</strong>.</li>
+  <li>Open <strong>Hosts → Add agent</strong>, give the machine a name, and run the <code>docker run</code> command it shows on that machine. The page turns green when the agent connects. See <a href="/docs/managed.html">Managed: connect a host</a>.</li>
+  <li>Go to <strong>Containers</strong>, click <strong>Scan now</strong>, pick an update and click <strong>Plan update</strong>. Review the plan, answer any questions, then <strong>Approve &amp; run</strong>.</li>
+</ol>
+
+<h2>Self-hosted in three steps</h2>
+<pre><code>git clone &lt;repo&gt; patchpilot &amp;&amp; cd patchpilot
+cp .env.example .env    # set PATCHPILOT_SECRET, PATCHPILOT_PASSWORD, PATCHPILOT_STACKS_DIR
+docker compose up -d    # or: docker-compose up -d</code></pre>
+<p>Open <code>http://localhost:8787</code>, sign in, add your Gemini key in Settings. The first scan runs on its own. Full guide: <a href="/docs/self-hosting.html">Self-hosting</a>.</p>
+
+<h2>What a run looks like</h2>
+<ol>
+  <li><strong>Scan</strong>: every container grouped by compose stack, with current version, available version and an estimated risk.</li>
+  <li><strong>Plan</strong>: release-note summary with sources, breaking changes that apply to <em>your</em> setup (with quotes), the exact commands and compose diff for each step, and any questions.</li>
+  <li><strong>Run</strong>: live logs per step, backups first, health checks, and automatic rollback if anything fails. Every run stays in History with a <strong>Roll back</strong> button.</li>
+</ol>
+<div class="callout">Risk levels: <span class="pill ok">Safe</span> no data at stake · <span class="pill warn">Needs backup</span> automatic, with backups · <span class="pill bad">Manual steps</span> migrations, database majors or config changes; you tick a box to confirm · <span class="pill bad">Blocked</span> PatchPilot won't run it.</div>

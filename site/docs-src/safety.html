@@ -1,0 +1,43 @@
+<!-- title: Safety model; lede: PatchPilot treats the language model as a capable but untrusted planner. Several independent layers stand between a model's idea and your data, and the deterministic ones have the final say. -->
+<h2>Layer 1: what the model sees</h2>
+<p>Container metadata and release notes, plus your preferences and memory. Never environment variable values, never secret answers, never backups. Your Gemini key is encrypted at rest (AES-256-GCM), never returned to the browser and scrubbed from logs.</p>
+
+<h2>Layer 2: prompt rules</h2>
+<ul>
+  <li>Strict JSON schema; only whitelisted step types.</li>
+  <li>Only facts from the supplied evidence; every breaking change must cite a URL and a verbatim excerpt.</li>
+  <li>Unknowns become questions, not guesses.</li>
+  <li>Database major upgrades are always <em>manual steps</em>, done as dump → new volume → restore.</li>
+  <li>Never delete volumes; every step needs a verification; every plan needs a rollback.</li>
+</ul>
+
+<h2>Layer 3: independent review</h2>
+<p>A second model call critiques the plan against a checklist and can force a revision or raise the risk.</p>
+
+<h2>Layer 4: deterministic guards</h2>
+<table>
+  <tr><th>Rule</th><th>What happens</th></tr>
+  <tr><td>Allowed step types only: <code>backup</code>, <code>edit_compose</code>, <code>pull</code>, <code>recreate</code>, <code>exec</code>, <code>wait_healthy</code>, <code>verify_http</code>, <code>restore</code>, <code>ask_user</code></td><td>Anything else blocks the plan. There is no free-form shell.</td></tr>
+  <tr><td>No <code>volume rm</code>, <code>rm -rf</code>, <code>down -v</code>, <code>prune</code>, <code>DROP</code>, <code>FLUSHALL</code>, <code>mkfs</code>…</td><td>Blocked. Checked again by the executor and by the agent.</td></tr>
+  <tr><td>Backup before any data-affecting step on a stateful container</td><td>Dump + volume archive inserted automatically.</td></tr>
+  <tr><td>Database major version jump</td><td>Risk forced to <em>manual steps</em>; dump required; Postgres majors without a new volume and restore are blocked.</td></tr>
+  <tr><td>Image can only change tag, same repository, to the planned version</td><td>Anything else blocks the plan.</td></tr>
+  <tr><td>Steps may only target containers in the same compose project</td><td>Blocked otherwise.</td></tr>
+  <tr><td>Breaking-change quotes must appear in the gathered evidence</td><td>Unverified quotes are flagged and raise the risk.</td></tr>
+  <tr><td>Placeholder values (<code>changeme</code>, <code>&lt;your-key&gt;</code>)</td><td>Blocked; must come from a question.</td></tr>
+  <tr><td><code>exec</code> steps and <em>manual steps</em> plans</td><td>Shown verbatim; you tick a confirmation before approving.</td></tr>
+</table>
+
+<h2>Layer 5: execution</h2>
+<ul>
+  <li>One run per host at a time; every command and its output is streamed and stored.</li>
+  <li>Backups: <code>pg_dumpall</code>, <code>mysqldump</code>/<code>mariadb-dump</code>, <code>mongodump</code>, Redis <code>BGSAVE</code> plus a copy of <code>dump.rdb</code>, and <code>tar</code> of named volumes (with the container briefly stopped for a consistent copy). Empty backups fail the step.</li>
+  <li>Compose edits keep formatting and comments, write <code>&lt;file&gt;.patchpilot-runN.bak</code>, and are validated with <code>compose config -q</code>.</li>
+  <li><strong>Automatic rollback</strong> on any failure after the first change: original compose and <code>.env</code> files are restored; volumes of stateful containers that the new version ran against are restored from their archives after a <em>safety archive</em> of their current state; the previous version is recreated and health-checked.</li>
+  <li>PatchPilot never deletes images, volumes or backups.</li>
+</ul>
+
+<h2>Layer 6: the agent's own limits</h2>
+<p>In managed mode, the agent on your machine enforces its own allow-list regardless of what the server asks: Docker commands only, no destructive subcommands, helper containers only from its own image with volume mounts only, and file access limited to compose, <code>.env</code> and backup files. See <a href="/docs/agent.html">Agent</a>.</p>
+
+<div class="callout warn"><strong>Honest caveat.</strong> Access to the Docker socket is equivalent to root on that machine. The layers above make mistakes and misuse much harder, not impossible. Use <code>PATCHPILOT_AGENT_READONLY=true</code> if you only want reports, and keep PatchPilot itself behind authentication.</div>

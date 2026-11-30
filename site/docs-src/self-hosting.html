@@ -1,0 +1,36 @@
+<!-- title: Self-hosting; lede: Run PatchPilot as one container next to your stacks. It manages the local Docker socket, and can also reach other machines over SSH or through agents. -->
+<h2>Requirements</h2>
+<ul>
+  <li>Docker Engine 20.10+ with either the <code>docker compose</code> plugin or standalone <code>docker-compose</code> (v1 projects are handled too).</li>
+  <li>About 35 MB of RAM at idle, a few hundred MB of disk for the image, plus space for backups.</li>
+  <li>A Gemini API key (planning only; scanning works without one).</li>
+</ul>
+
+<h2>Install</h2>
+<pre><code>git clone &lt;repo&gt; patchpilot &amp;&amp; cd patchpilot
+cp .env.example .env</code></pre>
+<p>Edit <code>.env</code>:</p>
+<pre><code>PATCHPILOT_SECRET=$(openssl rand -hex 32)   # encrypts stored keys
+PATCHPILOT_PASSWORD=choose-a-long-password  # protects the UI
+PATCHPILOT_STACKS_DIR=/home/me/services     # where your compose projects live</code></pre>
+<pre><code>docker compose up -d      # or docker-compose up -d</code></pre>
+<p>The UI listens on <code>127.0.0.1:8787</code>. Put it behind your reverse proxy or SSO (Cloudflare Access, Authelia, Authentik…) if you want to reach it remotely. <strong>Anyone who can use PatchPilot controls your Docker host.</strong></p>
+
+<h2>Why the stacks folder is mounted at the same path</h2>
+<p>Compose stores each project's working directory in container labels. PatchPilot reads and edits those exact paths and runs <code>compose up</code> with them; relative bind mounts like <code>./data:/data</code> are resolved against that path by the Docker daemon. Mounting <code>/home/me/services</code> at <code>/home/me/services</code> keeps everything consistent. If that's impossible (for example Docker Desktop on Windows), set <code>PATCHPILOT_PATH_MAP=&lt;host prefix&gt;=&lt;container prefix&gt;</code>; that works for stacks that only use named volumes.</p>
+
+<h2>Protecting containers</h2>
+<p>Add patterns to <strong>Settings → Never touch</strong> or <code>PATCHPILOT_EXCLUDE</code> (for example <code>vaultwarden*,*-prod-db</code>), or label a container <code>patchpilot.ignore=true</code>. Excluded containers are skipped before they are even inspected. PatchPilot labels itself this way.</p>
+
+<h2>More machines</h2>
+<ul>
+  <li><strong>SSH</strong>: <em>Hosts → Add SSH host</em> with <code>user@host</code>. Mount a key and <code>known_hosts</code> into <code>/root/.ssh</code>. Commands run remotely with the remote compose binary; backups are streamed back to PatchPilot.</li>
+  <li><strong>Agent</strong>: <em>Hosts → Add agent</em>, then run the shown command on the other machine. Nothing needs to be exposed on that machine; the agent connects to your PatchPilot (which must be reachable from it).</li>
+</ul>
+
+<h2>Upgrading PatchPilot itself</h2>
+<pre><code>git pull &amp;&amp; docker compose up -d --build</code></pre>
+<p>The database migrates itself on start. PatchPilot never plans upgrades of its own container.</p>
+
+<h2>Running the managed mode yourself</h2>
+<p>Set <code>PATCHPILOT_MODE=managed</code> to turn an instance into a multi-account service: sign-up with email and password (close it with <code>PATCHPILOT_SIGNUP=closed</code> after creating your account), agents only (no local socket, so don't mount it), and <code>PATCHPILOT_PUBLIC_URL</code> set to the HTTPS URL agents connect to. In managed mode the landing page is served at <code>/</code> and the app at <code>/app/</code>.</p>

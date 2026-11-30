@@ -3,6 +3,13 @@ import type {
 } from "../server/shared/types";
 
 export type { ContainerInfo, PlanRecord, RunRecord, RunLogLine, RunEvent, PublicSettings, GuardIssue, HostInfo, MeResponse, MemoryEntry };
+export type VersionList = {
+  current: string;
+  rebuild: boolean;
+  recommended?: string;
+  versions: Array<{ tag: string; kind: "patch" | "minor" | "major" }>;
+  plans: Array<{ id: number; toTag: string; status: string; risk?: string }>;
+};
 export type HostCreated = { host: HostInfo; token?: string; install?: { docker: string; compose: string } };
 
 export type ScanContainer = ContainerInfo & {
@@ -51,6 +58,7 @@ export const api = {
   deleteHost: (id: number) => req("DELETE", `/api/hosts/${id}`),
   scan: (hostId: number) => req<ScanResponse>("GET", `/api/hosts/${hostId}/scan`),
   startScan: (hostId: number) => req("POST", `/api/hosts/${hostId}/scan`, {}),
+  versions: (hostId: number, name: string, pre = false) => req<VersionList>("GET", `/api/hosts/${hostId}/containers/${encodeURIComponent(name)}/versions${pre ? "?pre=1" : ""}`),
   memory: () => req<MemoryEntry[]>("GET", "/api/memory"),
   addMemory: (text: string, scope = "global") => req<MemoryEntry>("POST", "/api/memory", { text, scope }),
   updateMemory: (id: number, text: string) => req("PUT", `/api/memory/${id}`, { text }),

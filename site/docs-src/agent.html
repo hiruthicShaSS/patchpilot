@@ -1,0 +1,29 @@
+<!-- title: Agent; lede: The PatchPilot agent runs next to Docker on each machine you manage and connects out to a PatchPilot server. It's the same image as the server, started with the agent command. -->
+<h2>Environment</h2>
+<table>
+  <tr><th>Variable</th><th>Default</th><th></th></tr>
+  <tr><td><code>PATCHPILOT_URL</code></td><td><em>required</em></td><td>The PatchPilot server, e.g. <code>https://patchpilot.example.com</code>. The agent connects to <code>wss://…/api/agent/connect</code>.</td></tr>
+  <tr><td><code>PATCHPILOT_AGENT_TOKEN</code></td><td><em>required</em></td><td><code>ppa_…</code> from <em>Hosts → Add agent</em>. Stored hashed on the server.</td></tr>
+  <tr><td><code>PATCHPILOT_AGENT_NAME</code></td><td>hostname</td><td>Shown in the UI.</td></tr>
+  <tr><td><code>PATCHPILOT_BACKUP_DIR</code></td><td><code>/backups</code></td><td>Where dumps and archives are written on this machine. Mount a host directory.</td></tr>
+  <tr><td><code>PATCHPILOT_AGENT_ROOTS</code></td><td>(any)</td><td>Comma-separated directories whose compose files may be read or written.</td></tr>
+  <tr><td><code>PATCHPILOT_AGENT_READONLY</code></td><td><code>false</code></td><td>Only discovery: <code>docker ps</code>/<code>inspect</code> and reading compose files.</td></tr>
+  <tr><td><code>PATCHPILOT_HELPER_IMAGE</code></td><td>its own image</td><td>Image used for tar and wget helper containers.</td></tr>
+</table>
+
+<h2>Protocol</h2>
+<p>JSON over a WebSocket. The agent says <code>hello</code> with its version, hostname, Docker and compose versions, backup directory and helper image; the server sends typed requests (<code>run</code>, <code>read</code>, <code>write</code>, <code>exists</code>, <code>size</code>, <code>mkdir</code>); output lines stream back while commands run. The server pings every 25 seconds; the agent reconnects with exponential backoff (up to 60 s). A rejected token (close code 4001) stops the agent.</p>
+
+<h2>Allow-list (enforced by the agent)</h2>
+<ul>
+  <li>Commands: only <code>docker</code>, <code>docker-compose</code>. Refused: <code>prune</code>, <code>volume rm</code>, <code>down -v</code>, <code>docker rm|rmi|system|network|swarm|plugin</code>, <code>docker run</code> with any image other than the helper, or with host-path mounts, <code>--privileged</code>, <code>--pid</code>, <code>--cap-add</code>.</li>
+  <li>Files: only <code>*.yml</code>, <code>*.yaml</code>, <code>.env</code> and <code>*.patchpilot-runN.bak</code>, absolute paths, inside <code>PATCHPILOT_AGENT_ROOTS</code> when set.</li>
+  <li>Backup files: only inside <code>PATCHPILOT_BACKUP_DIR</code>.</li>
+</ul>
+
+<h2>Troubleshooting</h2>
+<ul>
+  <li><strong>Host stays offline</strong>: check <code>docker logs patchpilot-agent</code>. "Could not connect" means the URL isn't reachable from that machine; "rejected the agent token" means create a new token.</li>
+  <li><strong>Compose files can't be read</strong>: the folder isn't mounted at the same path inside the agent, or it's outside <code>PATCHPILOT_AGENT_ROOTS</code>.</li>
+  <li><strong>Behind a reverse proxy</strong>: make sure WebSocket upgrades are allowed for <code>/api/agent/connect</code>.</li>
+</ul>

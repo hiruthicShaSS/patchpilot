@@ -52,3 +52,15 @@ describe("helpers", () => {
     expect(inRange("1.3.1", "1.2.3", "1.3.0")).toBe(false);
   });
 });
+
+import { newerVersions } from "../src/server/versions/semver.js";
+describe("newerVersions", () => {
+  it("lists every newer same-shape tag, newest first", () => {
+    const tags = ["1.2.3", "1.2.4", "1.10.0", "1.3.0", "2.0.0", "2.0.0-rc1", "1.2.4-alpine", "0.9.0", "latest"];
+    expect(newerVersions("1.2.3", tags)).toEqual([
+      { tag: "2.0.0", kind: "major" }, { tag: "1.10.0", kind: "minor" }, { tag: "1.3.0", kind: "minor" }, { tag: "1.2.4", kind: "patch" },
+    ]);
+    expect(newerVersions("1.2.3", tags, true)[0]).toEqual({ tag: "2.0.0", kind: "major" });
+    expect(newerVersions("latest", tags)).toEqual([]);
+  });
+});

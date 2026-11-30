@@ -1,0 +1,41 @@
+<!-- title: Managed: connect a host; lede: The managed version runs PatchPilot for you. You install a small agent on each Docker machine; it connects out to PatchPilot and carries out the steps you approve. -->
+<h2>1. Create the host</h2>
+<p>In the app, open <strong>Hosts → Add agent</strong> and name the machine (for example <code>homelab</code>). PatchPilot creates a one-time token and shows two install options. The token is shown <strong>once</strong>; if you lose it, use <strong>New token</strong>, which disconnects the old one.</p>
+
+<h2>2. Run the agent</h2>
+<pre><code>docker run -d --name patchpilot-agent --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /srv:/srv \
+  -v /var/backups/patchpilot:/backups \
+  -e PATCHPILOT_URL=https://patchpilot.example.com \
+  -e PATCHPILOT_AGENT_TOKEN=ppa_… \
+  -e PATCHPILOT_AGENT_NAME=homelab \
+  patchpilot:latest agent</code></pre>
+<div class="callout warn"><strong>Mount your compose folders at the same path.</strong> Compose records each project's folder on the host (for example <code>/home/me/services/immich</code>). Mount that parent folder at the identical path inside the agent (<code>-v /home/me/services:/home/me/services</code>) so the agent can read and edit the compose files and relative bind mounts keep working.</div>
+<p>Or as a compose service:</p>
+<pre><code>services:
+  patchpilot-agent:
+    image: patchpilot:latest
+    command: agent
+    restart: unless-stopped
+    labels: { patchpilot.ignore: "true" }
+    environment:
+      PATCHPILOT_URL: https://patchpilot.example.com
+      PATCHPILOT_AGENT_TOKEN: ppa_…
+      PATCHPILOT_AGENT_ROOTS: /home/me/services
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /home/me/services:/home/me/services
+      - /var/backups/patchpilot:/backups</code></pre>
+
+<h2>3. Scan</h2>
+<p>The host shows <span class="pill ok">online</span> with the Docker and compose versions the agent found. Pick it in the host switcher, open <strong>Containers</strong> and click <strong>Scan now</strong>.</p>
+
+<h2>What the agent can and can't do</h2>
+<ul>
+  <li>Runs only <code>docker</code> and <code>docker compose</code>/<code>docker-compose</code>; refuses <code>prune</code>, <code>volume rm</code>, <code>down -v</code>, <code>rm</code>/<code>rmi</code>/<code>system</code>, and <code>docker run</code> of anything but its own helper image (which may only mount volumes).</li>
+  <li>Reads and writes only compose YAML, <code>.env</code> and PatchPilot's <code>.bak</code> files, optionally only under <code>PATCHPILOT_AGENT_ROOTS</code>.</li>
+  <li>Writes backups only into its backup directory. Backups never leave your machine.</li>
+  <li>With <code>PATCHPILOT_AGENT_READONLY=true</code> it only discovers: no compose edits, pulls or restarts.</li>
+</ul>
+<p>See the <a href="/docs/agent.html">agent reference</a> for every option.</p>

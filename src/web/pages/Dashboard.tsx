@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, Play, RefreshCw, Search, Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, ListFilter, Play, RefreshCw, Search, Sparkles } from "lucide-react";
+import { VersionPicker } from "../VersionPicker";
 import { api, type ScanContainer, type ScanResponse } from "../api";
 import { Badge, Button, Card, Empty, RiskBadge, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { useSession } from "../session";
@@ -74,6 +75,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
   const [filter, setFilter] = useState<Filter>("updates");
   const [q, setQ] = useState("");
   const [planning, setPlanning] = useState<string | null>(null);
+  const [picker, setPicker] = useState<ScanContainer | null>(null);
   const [keySet, setKeySet] = useState(true);
   const nav = useNavigate();
 
@@ -236,7 +238,14 @@ function HostDashboard({ hostId }: { hostId: number }) {
                       </div>
                       <div className="min-w-0 pl-4 md:pl-0"><UpdateCell c={c} /></div>
                       <div className="pl-4 md:pl-0">{(c.update.status === "update" || c.update.status === "untracked") && <RiskBadge risk={r.risk} estimate={r.estimate} />}</div>
-                      <div className="flex justify-end pl-4 md:pl-0"><PlanButton c={c} busy={planning === c.name} onPlan={plan} /></div>
+                      <div className="flex justify-end gap-1.5 pl-4 md:pl-0">
+                        <PlanButton c={c} busy={planning === c.name} onPlan={plan} />
+                        {(c.update.status === "update" || c.update.status === "up_to_date") && (
+                          <Button size="sm" variant="ghost" icon={<ListFilter className="size-3.5" />} title="See every available version and pick one" onClick={() => setPicker(c)}>
+                            <span className="max-lg:hidden">Versions</span>
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -245,6 +254,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
           ))}
         </div>
       )}
+      {picker && <VersionPicker hostId={hostId} container={picker.name} repository={picker.repository} onClose={() => setPicker(null)} />}
     </div>
   );
 }

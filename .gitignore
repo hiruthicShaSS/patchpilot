@@ -6,3 +6,4 @@ data/
 e2e/stacks/**/.bak*
 e2e/stacks/**/*.bak
 backups/
+site/docs/

@@ -9,6 +9,7 @@ import { guardPlan, maxRisk, type PlanContext } from "./guards.js";
 import { getApiKey, getSettings } from "../settings.js";
 import { getHostRecord } from "../db.js";
 import { learn, relevantMemories, rememberAnswers } from "../memory.js";
+import { validateTarget } from "../versions/available.js";
 import { log } from "../log.js";
 
 const researcher = new Researcher();
@@ -25,13 +26,14 @@ export function findContainer(hostId: number, name: string): { container: Contai
 }
 
 /** Start planning an update. Returns immediately; the plan record is filled in the background. */
-export function startPlan(hostId: number, containerName: string, toTag?: string): PlanRecord {
+export async function startPlan(hostId: number, containerName: string, toTag?: string): Promise<PlanRecord> {
   const found = findContainer(hostId, containerName);
   if (!found) throw new Error(`Container ${containerName} not found in the latest scan. Run a scan first.`);
   const { container, stack } = found;
   const target = toTag ?? container.update?.targetTag;
   if (!target) throw new Error(`${containerName} has no known update.`);
-  const updateKind = target === container.tag ? "digest" : (Object.entries(container.update?.candidates ?? {}).find(([, t]) => t === target)?.[0] as any) ?? null;
+  // Any newer version the user picked is allowed, but only real, same-format tags from the registry.
+  const updateKind = await validateTarget(container, target);
   const ctx: Omit<PlanContext, "evidence"> = { container, stack, fromTag: container.tag, toTag: target, updateKind };
   const id = createPlan({ hostId, containerName, project: container.project, service: container.service, fromTag: container.tag, toTag: target, context: ctx });
   void runPlanning(id);

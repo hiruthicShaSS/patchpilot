@@ -7,6 +7,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY tsconfig*.json vite.config.ts ./
 COPY src ./src
+COPY site ./site
+COPY scripts ./scripts
 RUN npm run build && npm prune --omit=dev
 
 # ---- docker CLI + compose plugin ----
@@ -25,7 +27,7 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
-COPY site ./site
+COPY --from=build /app/site ./site
 COPY docker-entrypoint.sh /usr/local/bin/patchpilot
 RUN chmod +x /usr/local/bin/patchpilot
 ENV NODE_ENV=production \

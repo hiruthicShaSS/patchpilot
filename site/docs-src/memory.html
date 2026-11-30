@@ -1,0 +1,25 @@
+<!-- title: Preferences & memory; lede: Tell PatchPilot how you run things once, and let it learn from every plan and run so future plans fit your setup better. -->
+<h2>About you &amp; your setup</h2>
+<p>Under <strong>Settings → About you &amp; your setup</strong>, write anything every plan should respect. It's included in every planning and review request. Examples:</p>
+<pre><code>- Upgrades only on weekends; prefer patch/minor over major.
+- My stacks live in ~/services/&lt;app&gt;; databases are Postgres 16/17.
+- After upgrading a web app, check https://&lt;app&gt;.example.com/health.
+- Admin email for apps that need one: ops@example.com</code></pre>
+<p>Preferences can make plans more careful or more convenient, but they can never override the <a href="/docs/safety.html">safety rules</a>. Don't put secrets here; it's sent to the model.</p>
+
+<h2>Memory</h2>
+<p>PatchPilot keeps short, durable lessons, each scoped to <em>everywhere</em>, to an <em>image</em> (for example <code>postgres</code>), or to a <em>stack</em> (a compose project). Before planning, the lessons that match the container's image and stack, plus your global ones, are added to the prompt.</p>
+<table>
+  <tr><th>Source</th><th>When</th></tr>
+  <tr><td><span class="pill muted">your answer</span></td><td>You answer a non-secret question in a plan. Stored verbatim so you won't be asked again.</td></tr>
+  <tr><td><span class="pill ok">learned</span></td><td>You reject a plan with a reason, a run succeeds or fails, or you roll back a successful run. The fast model distils up to three lessons, skipping duplicates and anything secret.</td></tr>
+  <tr><td><span class="pill warn">you</span></td><td>You add one yourself under <strong>Settings → Memory</strong>.</td></tr>
+</table>
+<p>Every entry can be edited or deleted. Turn learning off with the checkbox; existing memories are still used until you delete them.</p>
+
+<h2>Examples of useful lessons</h2>
+<ul>
+  <li>“redis in <code>paperless</code> uses a version-pinned healthcheck; update it with the image.”</li>
+  <li>“The user rejects plans that upgrade Immich without upgrading immich-machine-learning in the same run.”</li>
+  <li>“Postgres in <code>hospitality</code> must keep <code>?sslmode=disable</code> in DATABASE_URL.”</li>
+</ul>

@@ -116,3 +116,31 @@ export function inRange(v: string, from: string, to: string): boolean {
   if (!pv || !pf || !pt) return false;
   return compareNums(pv.nums, pf.nums) > 0 && compareNums(pv.nums, pt.nums) <= 0;
 }
+
+export interface VersionOption {
+  tag: string;
+  kind: BumpKind;
+}
+
+/**
+ * Every tag newer than `current` with the same shape (prefix, depth, suffix words), newest first.
+ * Pre-releases are excluded unless `includePrerelease` (or the current tag is one).
+ */
+export function newerVersions(current: string, tags: string[], includePrerelease = false): VersionOption[] {
+  const cur = parseTag(current);
+  if (!cur) return [];
+  const key = shapeKey(cur);
+  const words = cur.suffix.replace(/[\d.]+/g, "");
+  const seen = new Set<string>();
+  const out: Array<VersionOption & { v: TagVersion }> = [];
+  for (const t of tags) {
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const v = parseTag(t);
+    if (!v || shapeKey(v) !== key || v.suffix.replace(/[\d.]+/g, "") !== words) continue;
+    if (v.prerelease && !cur.prerelease && !includePrerelease) continue;
+    const kind = bumpKind(cur, v);
+    if (kind) out.push({ tag: t, kind, v });
+  }
+  return out.sort((a, b) => compareTags(b.v, a.v)).map(({ tag, kind }) => ({ tag, kind }));
+}

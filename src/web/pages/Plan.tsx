@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, ExternalLink, FileText, Info, ListChecks, RefreshCcw,
+  AlertTriangle, ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, ExternalLink, FileText, Info, ListChecks, ListFilter, RefreshCcw,
   ShieldQuestion, Sparkles, Wrench, X,
 } from "lucide-react";
 import { api, type PlanDetail, type StepPreview } from "../api";
 import type { PlanQuestion, PlanStep } from "../../server/shared/types";
 import { Badge, Button, Card, Code, Diff, Empty, Field, RiskBadge, STEP_ICON, STEP_LABEL, Spinner, cx, inputCls, timeAgo } from "../ui";
+import { VersionPicker } from "../VersionPicker";
 
 const PHASES = [
   { id: "research", label: "Gathering release notes" },
@@ -131,6 +132,7 @@ export function PlanPage() {
   const [busy, setBusy] = useState<"" | "approve" | "reject" | "retry">("");
   const [showRollback, setShowRollback] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [reason, setReason] = useState("");
 
   const load = () => api.plan(id).then(setP).catch((e) => setErr(e.message));
@@ -195,9 +197,14 @@ export function PlanPage() {
           </div>
           <p className="mt-1 text-xs text-muted">{p.project && <>Stack <span className="font-mono">{p.project}</span> · </>}Plan #{p.id} · {timeAgo(p.updatedAt)}{p.model && <> · {p.model}</>}</p>
         </div>
-        {!p.planning && p.status !== "approved" && (
-          <Button size="sm" variant="ghost" icon={<RefreshCcw className="size-3.5" />} loading={busy === "retry"} onClick={() => act("retry")}>Re-plan</Button>
-        )}
+        <div className="flex gap-1">
+          {p.status !== "approved" && (
+            <Button size="sm" variant="ghost" icon={<ListFilter className="size-3.5" />} onClick={() => setPicking(true)}>Change version</Button>
+          )}
+          {!p.planning && p.status !== "approved" && (
+            <Button size="sm" variant="ghost" icon={<RefreshCcw className="size-3.5" />} loading={busy === "retry"} onClick={() => act("retry")}>Re-plan</Button>
+          )}
+        </div>
       </div>
 
       {p.status === "error" && (
@@ -323,6 +330,7 @@ export function PlanPage() {
       )}
       {p.status === "approved" && <Card><p className="text-sm">This plan was approved. <Link className="text-accent" to={p.runId ? `/runs/${p.runId}` : "/history"}>Open its run →</Link></p></Card>}
       {p.status === "rejected" && <Card><p className="text-sm text-muted">This plan was rejected.</p></Card>}
+      {picking && <VersionPicker hostId={p.hostId} container={p.containerName} repository={p.container?.repository ?? p.containerName} onClose={() => setPicking(false)} />}
     </div>
   );
 }

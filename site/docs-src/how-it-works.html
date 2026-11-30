@@ -1,0 +1,23 @@
+<!-- title: How a plan is made; lede: Five stages turn "a newer image exists" into a runbook you can trust: discover, detect, research, plan and review, then guard. -->
+<h2>1. Discover</h2>
+<p>PatchPilot lists every container with its compose project, working directory and files, image, tag and running digest, volumes and bind mounts, environment variable <em>names</em> (values are never read), networks, ports and <code>depends_on</code>. Databases (Postgres, MySQL/MariaDB, Mongo, Redis/Valkey) and containers that write to volumes are marked stateful.</p>
+
+<h2>2. Detect updates</h2>
+<ul>
+  <li><strong>Floating tags</strong> (<code>latest</code>, <code>17-alpine</code>, <code>2</code>) are compared by manifest digest with a HEAD request, which doesn't count against Docker Hub limits.</li>
+  <li><strong>Pinned tags</strong> are compared with the registry's tag list using real version ordering (<code>1.10</code> &gt; <code>1.9</code>), keeping the same shape and suffix: <code>16.4-alpine</code> is only compared with other <code>&lt;major&gt;.&lt;minor&gt;-alpine</code> tags. Pre-releases are ignored.</li>
+  <li>Docker Hub, GHCR, Quay and any OCI registry with anonymous pull. Local or private images show as <span class="pill muted">untracked</span>.</li>
+</ul>
+<p>The suggested target is the smallest step (patch, then minor, then major); you can plan any of them.</p>
+
+<h2>3. Research</h2>
+<p>PatchPilot finds the project's source (the OCI <code>source</code> label, a list of popular images, GHCR owner/repo, or links in the Docker Hub description) and gathers GitHub releases between the two versions, CHANGELOG sections, PostgreSQL's per-version release notes and the Docker Hub description. Long notes are condensed to headings and upgrade-relevant lines. Results are cached per image and version pair.</p>
+
+<h2>4. Plan and review</h2>
+<p>A Pro-class Gemini model receives the evidence, the container's real setup, your preferences and relevant memories, and must return a strict JSON plan: risk level, cited breaking changes, questions, typed steps (each with a verification), a health check and a rollback. A second call reviews the plan against a checklist (backups, database majors, env vars, health checks, rollback, compose v1/v2 compatibility, guessed values). If it finds real problems, the plan is revised once; any verdict other than "ok" raises the risk.</p>
+
+<h2>5. Guard</h2>
+<p>Deterministic code then validates and repairs the plan. This is what actually decides; see the <a href="/docs/safety.html">safety model</a>. Examples of what it fixes automatically: inserting backups the model forgot, adding a pull before recreate and a health wait after it, rewriting <code>127.0.0.1:18080</code> health URLs to the container's own port, pinning <code>PGDATA</code> for Postgres 18+ images, and stripping fields that don't belong to a step type.</p>
+
+<h2>Questions</h2>
+<p>When an upgrade needs something PatchPilot can't discover (an email address, a domain, a new required API key, a choice between options), the plan comes back with a short form. Answers are encrypted; secret ones are never sent to Gemini (the plan refers to them as <code>{{answer:q1}}</code> and they are filled in only when the step runs). Non-secret answers are remembered so you aren't asked twice.</p>

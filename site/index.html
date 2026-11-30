@@ -1,1 +1,176 @@
-<!doctype html><title>PatchPilot</title>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>PatchPilot: safe updates for self-hosted Docker</title>
+  <meta name="description" content="PatchPilot finds outdated Docker containers, reads their release notes, plans a safe upgrade for your exact setup with Gemini, and runs it with backups and automatic rollback." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236366f1'/><path d='M9 17l5 5 9-11' stroke='white' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="/assets/site.css" />
+</head>
+<body>
+  <nav class="nav">
+    <div class="wrap">
+      <a class="brand" href="/"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M9 17l5 5 9-11" stroke="var(--accent-fg)" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>PatchPilot</a>
+      <div class="links">
+        <a class="hide-sm" href="#how">How it works</a>
+        <a class="hide-sm" href="#safety">Safety</a>
+        <a class="hide-sm" href="#pricing">Managed or self-hosted</a>
+        <a href="/docs/">Docs</a>
+        <a class="btn sm" href="/app/">Sign in</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="wrap">
+      <span class="eyebrow">For people who self-host 5 to 500 containers</span>
+      <h1>Update your self-hosted stack <em>without the 2 a.m. surprise.</em></h1>
+      <p class="lead">PatchPilot finds outdated containers, reads the release notes between your version and the new one, writes a safe upgrade plan for <strong>your</strong> compose setup, then runs it with backups and automatic rollback.</p>
+      <div class="cta">
+        <a class="btn primary" href="/app/?signup">Start with the managed version</a>
+        <a class="btn" href="/docs/self-hosting.html">Self-host it (MIT)</a>
+      </div>
+      <small>Bring your own Gemini key · Agent connects out, no ports to open · Never deletes volumes</small>
+
+      <div class="mock" aria-label="PatchPilot plan and run view">
+        <div class="bar"><i></i><i></i><i></i></div>
+        <div class="body">
+          <div class="plan">
+            <h3>immich-server <span class="pill warn">Needs backup</span></h3>
+            <div class="tags">ghcr.io/immich-app/immich-server &nbsp;v1.131.3 → <b>v1.132.1</b></div>
+            <ul class="steps">
+              <li><span class="dot done">✓</span><div>Dump postgres data from immich-db<small>pg_dumpall → backup.sql (412 MB)</small></div></li>
+              <li><span class="dot done">✓</span><div>Archive volume immich_model-cache<small>tar of the named volume</small></div></li>
+              <li><span class="dot done">✓</span><div>Set image to v1.132.1<small>compose diff kept as .bak</small></div></li>
+              <li><span class="dot run">●</span><div>Recreate immich-server<small>docker compose up -d --no-deps immich-server</small></div></li>
+              <li><span class="dot todo"></span><div>Check http://localhost:2283/api/server/ping<small>inside the container's network</small></div></li>
+            </ul>
+            <p style="margin:14px 0 0;font-size:13px;color:var(--muted)"><span class="pill bad">affects you</span>&nbsp; “The <code>DB_URL</code> variable replaces DB_HOSTNAME…” <a href="#">cited</a></p>
+          </div>
+          <div class="logs">
+<span class="m">15:42:51</span> <span class="c">$ docker exec immich-db sh -c 'pg_dumpall …'</span><br>
+<span class="m">15:43:07</span> <span class="g">✓ Backup file exists and is non-empty.</span><br>
+<span class="m">15:43:08</span> ▶ Set image to v1.132.1<br>
+<span class="m">15:43:08</span> -  image: …immich-server:v1.131.3<br>
+<span class="m">15:43:08</span> +  image: …immich-server:v1.132.1<br>
+<span class="m">15:43:09</span> <span class="c">$ docker compose pull immich-server</span><br>
+<span class="m">15:43:31</span>  immich-server Pulled<br>
+<span class="m">15:43:32</span> ▶ Recreate immich-server<br>
+<span class="m">15:43:33</span>  Container immich-server Recreated<br>
+<span class="m">15:43:34</span>  Container immich-server Started<br>
+<span class="m">15:43:35</span> <span class="m">waiting for health…</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section class="block alt" id="how">
+    <div class="wrap">
+      <div class="kicker">How it works</div>
+      <h2 class="title">From “an update exists” to “it's done, and here's the receipt.”</h2>
+      <p class="sub">Diun, What's Up Docker and Renovate tell you an update exists. PatchPilot does the part you were going to do by hand at midnight.</p>
+      <div class="grid c4">
+        <div class="card"><div class="num">01</div><h3>Scan</h3><p>Every container, grouped by compose stack. Digest checks for floating tags, real version ordering for pinned ones. Local images show as untracked, not as errors.</p></div>
+        <div class="card"><div class="num">02</div><h3>Research</h3><p>Release notes between your exact version and the target: GitHub releases, CHANGELOGs, PostgreSQL notes, Docker Hub. Cached per version pair.</p></div>
+        <div class="card"><div class="num">03</div><h3>Plan</h3><p>Gemini writes a typed runbook from that evidence and your real setup. A second pass reviews it, and deterministic guards have the last word.</p></div>
+        <div class="card"><div class="num">04</div><h3>Run</h3><p>You approve; PatchPilot backs up, edits compose, pulls, recreates, checks health. If anything fails, it puts everything back.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="safety">
+    <div class="wrap">
+      <div class="kicker">Safety model</div>
+      <h2 class="title">The AI suggests. Code decides.</h2>
+      <p class="sub">Every plan goes through guards written in plain TypeScript, not prompts. If a plan breaks a rule, it doesn't run.</p>
+      <div class="grid c3">
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg></div><h3>No destructive commands</h3><p><code>volume rm</code>, <code>rm -rf</code>, <code>down -v</code>, <code>prune</code>, <code>DROP</code> and similar are rejected, then checked again in the executor and once more by the agent.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/></svg></div><h3>Backups come first, always</h3><p>Any step that can touch data on a database or volume gets a dump and a volume archive before it, added automatically if the model forgot.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 1 0 3-6.3M4 4v4h4"/></svg></div><h3>Automatic rollback</h3><p>Health check fails? Compose files, data and containers go back to how they were, after a safety copy of the current state.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 8h10M7 12h6M7 16h8"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg></div><h3>Cited, not invented</h3><p>Each breaking change must quote the release notes. Quotes that can't be found in the gathered evidence are flagged and raise the risk level.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/></svg></div><h3>Database majors done right</h3><p>Postgres, MySQL and Mongo major jumps are always dump → new volume → restore, with the old volume left untouched for rollback.</p></div>
+        <div class="card"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></div><h3>Asks only what it must</h3><p>A new required API key or a domain becomes a short form. Secrets are encrypted and never sent to the model. Everything else is automatic.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block alt">
+    <div class="wrap">
+      <div class="grid c2" style="align-items:center;gap:40px">
+        <div>
+          <div class="kicker">Gets better the more you use it</div>
+          <h2 class="title">It remembers how you run things.</h2>
+          <p class="sub" style="margin-bottom:0">Tell PatchPilot your preferences once (“weekends only”, “check /health after web apps”). It also learns from every interaction: rejected plans, answers you gave, upgrades that failed and why. Those lessons are added to future plans. You can see and edit every one.</p>
+        </div>
+        <div class="card">
+          <ul class="steps">
+            <li><span class="pill muted">you</span><div>Prefer patch and minor updates; majors only after reading the notes.</div></li>
+            <li><span class="pill ok">learned</span><div>redis in <code>paperless</code> uses a version-pinned healthcheck; update it together with the image.</div></li>
+            <li><span class="pill ok">learned</span><div>Immich needs <code>immich-machine-learning</code> on the same version as the server.</div></li>
+            <li><span class="pill muted">your answer</span><div>Admin email for apps that ask: ops@example.com</div></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="pricing">
+    <div class="wrap">
+      <div class="kicker">Two ways to run it</div>
+      <h2 class="title">Managed, or entirely yours.</h2>
+      <p class="sub">Same code, same safety model. Pick the one that fits how you like to run things.</p>
+      <div class="plans">
+        <div class="planbox feature">
+          <h3>Managed</h3>
+          <div class="price">Free while in beta · bring your own Gemini key</div>
+          <ul>
+            <li>Install one small agent container per machine</li>
+            <li>The agent connects out: no ports, no VPN, no inbound SSH</li>
+            <li>Agent only runs Docker commands and only touches compose, <code>.env</code> and backup files</li>
+            <li>Backups stay on your machine, never uploaded</li>
+            <li>Optional read-only mode to just watch</li>
+          </ul>
+          <a class="btn primary" href="/app/?signup">Create an account</a>
+        </div>
+        <div class="planbox">
+          <h3>Self-hosted</h3>
+          <div class="price">MIT licensed · one container · about 35 MB of RAM</div>
+          <ul>
+            <li><code>docker compose up -d</code> next to your stacks</li>
+            <li>Manages the local Docker socket, SSH hosts and agents</li>
+            <li>SQLite, no external services; your key never leaves your box except to Google</li>
+            <li>Works with <code>docker compose</code> and <code>docker-compose</code></li>
+            <li>Password-protected UI; put it behind your SSO</li>
+          </ul>
+          <a class="btn" href="/docs/self-hosting.html">Read the self-hosting guide</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block alt">
+    <div class="wrap" style="max-width:820px">
+      <div class="kicker">FAQ</div>
+      <h2 class="title">Questions people ask</h2>
+      <details><summary>Why not just use Watchtower?</summary><p>Watchtower pulls and restarts blindly. That's fine for stateless apps and painful for anything with a database. PatchPilot reads the release notes, backs up first, handles migrations and database majors, checks health and rolls back.</p></details>
+      <details><summary>What does Gemini see?</summary><p>Container metadata (image, tag, mounts, env var <em>names</em>, networks, dependencies), the gathered release notes, and your preferences and memory. Never env values, never secrets you type into questions, never backups.</p></details>
+      <details><summary>Why bring my own Gemini key?</summary><p>You control cost and data retention, and there's no reseller markup. A typical plan uses two to four calls to a Pro model.</p></details>
+      <details><summary>What if the agent's server is compromised?</summary><p>The agent enforces its own allow-list: only <code>docker</code>/<code>docker compose</code>, never volume removal or prune, helper containers only from its own image, file access only for compose, <code>.env</code> and backup files under the roots you choose. Docker socket access is still powerful, so use read-only mode if you only want reports.</p></details>
+      <details><summary>Does it work with Portainer stacks or plain <code>docker run</code>?</summary><p>PatchPilot upgrades Docker Compose projects. Other containers are listed with their updates but can't be upgraded automatically.</p></details>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="/"><svg viewBox="0 0 32 32" style="width:22px;height:22px"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M9 17l5 5 9-11" stroke="var(--accent-fg)" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>PatchPilot</a>
+      <a href="/docs/">Docs</a>
+      <a href="/docs/safety.html">Safety model</a>
+      <a href="/docs/self-hosting.html">Self-hosting</a>
+      <span>MIT licensed</span>
+    </div>
+  </footer>
+</body>
+</html>

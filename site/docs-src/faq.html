@@ -1,0 +1,21 @@
+<!-- title: FAQ & troubleshooting; lede: Common questions and the fixes for problems people actually hit. -->
+<h2>A container shows as "untracked"</h2>
+<p>Its image was built locally, loaded with <code>docker load</code>, or comes from a private registry PatchPilot can't read anonymously. There's nothing to compare against, so PatchPilot doesn't guess.</p>
+
+<h2>Planning failed with 429</h2>
+<p>Your Gemini project hit a rate limit or its monthly spending cap. Raise the cap in Google AI Studio or Cloud billing, or wait. Use <strong>Re-plan</strong> afterwards; gathered release notes are cached, so nothing is fetched twice.</p>
+
+<h2>A plan is "blocked"</h2>
+<p>The safety checks found something PatchPilot won't run, for example a Postgres major upgrade without a new volume, or a step targeting a container outside the stack. The plan page lists the reasons. <strong>Re-plan</strong> often fixes it; otherwise do that upgrade by hand.</p>
+
+<h2>The health check URL is wrong</h2>
+<p>HTTP checks run inside the container's own network, so they use the container port (<code>http://localhost:80/</code>), not the published one. PatchPilot rewrites published ports automatically. If your app needs a specific path, say so in <em>About you</em> ("check /api/health for Immich").</p>
+
+<h2>A run rolled back but I want the new version</h2>
+<p>Read the failing step's log on the run page. Fix the cause (often a new required env var the release notes mention), then plan again. The failure was also saved to memory, so the next plan will take it into account.</p>
+
+<h2>Where are my backups?</h2>
+<p>Local and SSH hosts: <code>PATCHPILOT_BACKUP_DIR</code> on the PatchPilot server (<code>./backups</code> in the default compose file). Agents: the agent's <code>/backups</code> mount on that machine. File names start with <code>run&lt;N&gt;-</code>. PatchPilot never deletes them; prune old ones yourself.</p>
+
+<h2>Compose v1 projects</h2>
+<p>Projects created with <code>docker-compose</code> v1 are recognised by their labels. PatchPilot calls compose with <code>-p &lt;project&gt; --project-directory &lt;dir&gt; -f &lt;files&gt;</code>, so v1 and v2 both work. Set <code>PATCHPILOT_COMPOSE</code> to force one.</p>
