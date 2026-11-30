@@ -5,7 +5,7 @@ import { config } from "./config.js";
 import { sign } from "./crypto.js";
 import { getPlan, getRun, getRunLogs, lastScanError, latestPlanFor, latestScan, listPlans, listRuns, updatePlan } from "./db.js";
 import { isScanning, scan, scheduleScans } from "./scanner.js";
-import { answerPlan, findContainer, isPlanning, runPlanning, startPlan } from "./plan/planner.js";
+import { answerPlan, findContainer, isPlanning, planPhase, runPlanning, startPlan } from "./plan/planner.js";
 import { activeRunId, approveAndRun, rollbackRun, runEvents } from "./runs.js";
 import { getApiKey, listModels, storeApiKey } from "./llm/gemini.js";
 import { getHost, publicSettings, saveSettings } from "./settings.js";
@@ -107,7 +107,8 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = Number((req.params as { id: string }).id);
     const p = getPlan(id);
     if (!p) return fail(reply, 404, "Plan not found");
-    return { ...p, planning: isPlanning(id) || p.status === "draft" };
+    const found = findContainer(p.containerName);
+    return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container };
   });
   app.get("/api/plans/:id/preview", async (req, reply) => {
     const p = getPlan(Number((req.params as { id: string }).id));

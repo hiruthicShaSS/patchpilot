@@ -11,6 +11,8 @@ import { log } from "../log.js";
 
 const researcher = new Researcher();
 const inFlight = new Set<number>();
+const phases = new Map<number, string>();
+export const planPhase = (id: number) => phases.get(id);
 
 export function findContainer(name: string): { container: ContainerInfo & { update?: any }; stack: ContainerInfo[] } | null {
   const scan = latestScan();
@@ -66,6 +68,7 @@ export async function runPlanning(id: number): Promise<void> {
     const internals = getPlanInternals(id)!;
     const base = internals.context as Omit<PlanContext, "evidence">;
     updatePlan(id, { error: null });
+    phases.set(id, "research");
     const evidence = rec.evidence.length ? rec.evidence : await researcher.gather(base.container, base.fromTag, base.toTag);
     updatePlan(id, { evidence });
     const ctx: PlanContext = { ...base, evidence };
@@ -75,14 +78,17 @@ export async function runPlanning(id: number): Promise<void> {
     if (rec.plan?.questions.length) answers = { questions: rec.plan.questions, answers: getAnswers(id) };
 
     // Pass 1: plan.
+    phases.set(id, "plan");
     const first = await generateJson<unknown>({ model: settings.planModel, system: PLANNER_SYSTEM, prompt: plannerPrompt(ctx, { answers }), schema: planJsonSchema });
     let plan = planZ.parse(first.data) as UpgradePlan;
     let model = first.model;
 
     // Pass 2: independent review; one revision if it finds real problems.
+    phases.set(id, "review");
     let review = reviewZ.parse((await generateJson<unknown>({ model: settings.planModel, system: REVIEWER_SYSTEM, prompt: reviewerPrompt(ctx, plan), schema: reviewJsonSchema })).data);
     const serious = review.issues.filter((i) => i.severity !== "low");
     if (review.verdict === "revise" && serious.length) {
+      phases.set(id, "revise");
       const feedback = serious.map((i) => `[${i.check}] ${i.detail}`);
       const revised = await generateJson<unknown>({ model: settings.planModel, system: PLANNER_SYSTEM, prompt: plannerPrompt(ctx, { answers, previous: plan, feedback }), schema: planJsonSchema });
       plan = planZ.parse(revised.data) as UpgradePlan;
@@ -95,6 +101,7 @@ export async function runPlanning(id: number): Promise<void> {
     }
     if (review.verdict !== "ok") plan.risk = maxRisk(plan.risk, review.suggestedRisk);
 
+    phases.set(id, "guard");
     // Pass 3: deterministic guards — these win over anything the model said.
     const guarded = guardPlan(plan, ctx);
     const issues: GuardIssue[] = [
@@ -116,6 +123,7 @@ export async function runPlanning(id: number): Promise<void> {
     updatePlan(id, { status: "error", error: (e as Error).message });
   } finally {
     inFlight.delete(id);
+    phases.delete(id);
   }
 }
 
