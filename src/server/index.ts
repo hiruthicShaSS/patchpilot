@@ -23,8 +23,11 @@ async function main() {
 
   const hasWeb = fs.existsSync(path.join(config.webDir, "index.html"));
   const hasSite = fs.existsSync(path.join(config.siteDir, "index.html"));
-  if (hasWeb) await app.register(fastifyStatic, { root: config.webDir, prefix: "/app/", maxAge: "1h" });
-  if (hasSite) await app.register(fastifyStatic, { root: config.siteDir, prefix: "/", decorateReply: false, extensions: ["html"], maxAge: "1h" });
+  // index.html must never be cached (it points at the current hashed bundles); bundles can be cached forever.
+  const setHeaders = (res: { setHeader(k: string, v: string): void }, filePath: string) =>
+    res.setHeader("Cache-Control", /\.html$/.test(filePath) ? "no-cache" : /[\\/]assets[\\/]/.test(filePath) ? "public, max-age=31536000, immutable" : "public, max-age=3600");
+  if (hasWeb) await app.register(fastifyStatic, { root: config.webDir, prefix: "/app/", cacheControl: false, setHeaders });
+  if (hasSite) await app.register(fastifyStatic, { root: config.siteDir, prefix: "/", decorateReply: false, extensions: ["html"], cacheControl: false, setHeaders });
 
   app.setNotFoundHandler((req, reply) => {
     const url = req.url.split("?")[0]!;
