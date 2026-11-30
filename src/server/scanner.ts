@@ -19,7 +19,7 @@ export function scan(): Promise<ScanResult | null> {
     const host = getHost();
     const id = createScan(host.label);
     try {
-      const containers = await discover(host);
+      const containers = await discover(host, getSettings().exclude);
       const checker = new UpdateChecker();
       const updates = await mapLimit(containers, 6, (c) => checker.check(c));
       const result = containers.map((c, i) => ({ ...c, update: updates[i]! }));

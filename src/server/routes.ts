@@ -177,6 +177,7 @@ export async function registerRoutes(app: FastifyInstance) {
       hostMode: z.enum(["local", "ssh"]).optional(),
       sshTarget: z.string().max(200).optional(),
       composeCommand: z.enum(["auto", "docker compose", "docker-compose"]).optional(),
+      exclude: z.array(z.string().max(200)).max(100).optional(),
     }).parse(req.body);
     saveSettings(body);
     scheduleScans();

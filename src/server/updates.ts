@@ -88,7 +88,7 @@ export class UpdateChecker {
       };
     } catch (e) {
       if (e instanceof RegistryError && (e.status === 401 || e.status === 403 || e.status === 404)) {
-        return { ...base, status: "untracked", kind: null, localDigest: local, note: `Registry not reachable anonymously (${e.message}).`, heuristicRisk: "untracked" };
+        return { ...base, status: "untracked", kind: null, localDigest: local, note: e.status === 404 || ref.registry === "registry-1.docker.io" ? "Not found in a public registry: built locally or private." : `Private registry (${e.message}).`, heuristicRisk: "untracked" };
       }
       return { ...base, status: "error", kind: null, localDigest: local, error: (e as Error).message, heuristicRisk: "untracked" };
     }

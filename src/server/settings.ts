@@ -17,6 +17,8 @@ export interface Settings {
   sshTarget: string;
   /** "auto", "docker compose" or "docker-compose". */
   composeCommand: string;
+  /** Container or compose-project name patterns PatchPilot must never inspect or touch. */
+  exclude: string[];
 }
 
 const DEFAULTS: Settings = {
@@ -29,6 +31,7 @@ const DEFAULTS: Settings = {
   hostMode: (process.env.PATCHPILOT_HOST_MODE as "local" | "ssh") ?? "local",
   sshTarget: process.env.PATCHPILOT_SSH_TARGET ?? "",
   composeCommand: process.env.PATCHPILOT_COMPOSE ?? "auto",
+  exclude: (process.env.PATCHPILOT_EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean),
 };
 
 export function getSettings(): Settings {
@@ -45,6 +48,7 @@ export function saveSettings(patch: Partial<Settings> & { smtpUrl?: string | nul
   }
   next.scanIntervalHours = Math.max(0, Math.min(168, Number(next.scanIntervalHours) || 0));
   if (next.hostMode !== "ssh") next.hostMode = "local";
+  next.exclude = (next.exclude ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 100);
   if (next.sshTarget && !/^[\w.@-]+(:\d+)?$/.test(next.sshTarget)) throw new Error("SSH target must look like user@host");
   setSetting("settings", JSON.stringify(next));
   if (smtpUrl !== undefined) setSetting("smtp_url_enc", smtpUrl ? encrypt(smtpUrl) : null);

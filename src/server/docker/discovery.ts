@@ -40,7 +40,7 @@ export function classifyStateful(repository: string, mounts: MountInfo[]): Conta
     reasons.push(`writes to volume${volumes.length > 1 ? "s" : ""} ${volumes.map((v) => v.name ?? v.destination).join(", ")}`);
     return { kind: "volume", reasons };
   }
-  const dataBinds = dataMounts.filter((m) => /data|db|storage|config|var\/lib|uploads|media/i.test(m.destination));
+  const dataBinds = dataMounts.filter((m) => /data|db|storage|conf|work|var\/lib|uploads|media|state/i.test(m.destination));
   if (dataBinds.length) {
     reasons.push(`writes to bind mount${dataBinds.length > 1 ? "s" : ""} ${dataBinds.map((m) => m.destination).join(", ")}`);
     return { kind: "volume", reasons };
@@ -57,7 +57,7 @@ async function loadComposeDeps(host: Host, files: string[]): Promise<Record<stri
   const deps: Record<string, string[]> = {};
   for (const f of files) {
     try {
-      const doc = YAML.parse(await host.readFile(f)) as { services?: Record<string, ComposeServiceDef> } | null;
+      const doc = YAML.parse(await host.readFile(f), { logLevel: "error" }) as { services?: Record<string, ComposeServiceDef> } | null;
       for (const [name, svc] of Object.entries(doc?.services ?? {})) {
         const d = svc?.depends_on;
         const list = Array.isArray(d) ? d : d && typeof d === "object" ? Object.keys(d) : [];
@@ -70,11 +70,28 @@ async function loadComposeDeps(host: Host, files: string[]): Promise<Record<stri
   return deps;
 }
 
-/** List every container on the host with everything the planner needs to know about it. */
-export async function discover(host: Host): Promise<ContainerInfo[]> {
-  const ps = await host.run(["docker", "ps", "-aq", "--no-trunc"], { timeoutMs: 30000 });
+/** Glob-ish matcher for exclude patterns: `vaultwarden*`, `*-caddy`, `exact-name`. */
+export function matchesAny(value: string | undefined, patterns: string[]): boolean {
+  if (!value) return false;
+  const glob = (p: string) => new RegExp("^" + p.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$", "i");
+  return patterns.some((p) => glob(p).test(value));
+}
+
+/**
+ * List every container on the host with everything the planner needs to know about it.
+ * Containers whose name or compose project matches `exclude`, or that carry the label
+ * `patchpilot.ignore=true`, are skipped before they are inspected — PatchPilot never reads them.
+ */
+export async function discover(host: Host, exclude: string[] = []): Promise<ContainerInfo[]> {
+  const ps = await host.run(["docker", "ps", "-a", "--no-trunc", "--format",
+    '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "patchpilot.ignore"}}'], { timeoutMs: 30000 });
   if (ps.code !== 0) throw new Error(`docker ps failed: ${ps.stderr.trim() || ps.stdout.trim()}`);
-  const ids = ps.stdout.split(/\s+/).filter(Boolean);
+  const ids = ps.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => l.split("\t"))
+    .filter(([, name, project, ignore]) => ignore !== "true" && !matchesAny(name, exclude) && !matchesAny(project, exclude))
+    .map(([id]) => id!);
   if (!ids.length) return [];
 
   const inspected: any[] = [];

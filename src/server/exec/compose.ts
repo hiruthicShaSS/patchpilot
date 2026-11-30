@@ -63,7 +63,7 @@ export interface ImageEditResult {
  * If the image uses `${VAR}` / `${VAR:-default}`, returns the variable to change in `.env`.
  */
 export function editImage(text: string, service: string, newImage: string): ImageEditResult {
-  const doc = YAML.parseDocument(text);
+  const doc = YAML.parseDocument(text, { logLevel: "error" });
   const svc = serviceNode(doc, service);
   if (!svc) return { text, changed: false };
   const node = svc.get("image", true);
@@ -85,7 +85,7 @@ export function fileDefiningImage(texts: Array<{ path: string; text: string }>, 
   let found: string | null = null;
   for (const { path, text } of texts) {
     try {
-      const svc = serviceNode(YAML.parseDocument(text), service);
+      const svc = serviceNode(YAML.parseDocument(text, { logLevel: "error" }), service);
       if (svc?.has("image")) found = path;
     } catch {
       /* skip unparsable */
@@ -96,7 +96,7 @@ export function fileDefiningImage(texts: Array<{ path: string; text: string }>, 
 
 /** Set `NAME: ${NAME}` in the service's environment (map or list form). */
 export function addEnvReference(text: string, service: string, names: string[]): string {
-  const doc = YAML.parseDocument(text);
+  const doc = YAML.parseDocument(text, { logLevel: "error" });
   const svc = serviceNode(doc, service);
   if (!svc) throw new Error(`Service ${service} not found in compose file`);
   let env = svc.get("environment", true);
@@ -118,7 +118,7 @@ export function addEnvReference(text: string, service: string, names: string[]):
 
 /** Point a service at a new named volume (the old one is left untouched) and declare it. */
 export function swapVolume(text: string, service: string, from: string, to: string): string {
-  const doc = YAML.parseDocument(text);
+  const doc = YAML.parseDocument(text, { logLevel: "error" });
   const svc = serviceNode(doc, service);
   if (!svc) throw new Error(`Service ${service} not found in compose file`);
   const vols = svc.get("volumes", true);

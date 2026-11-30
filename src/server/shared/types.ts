@@ -222,4 +222,5 @@ export interface PublicSettings {
   hostMode: "local" | "ssh";
   sshTarget: string;
   composeCommand: string;
+  exclude: string[];
 }

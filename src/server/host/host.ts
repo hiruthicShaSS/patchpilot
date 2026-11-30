@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { createReadStream, createWriteStream } from "node:fs";
+import os from "node:os";
 import { mapHostPath } from "../config.js";
 
 export interface RunOptions {
@@ -131,7 +132,9 @@ export class SshHost implements Host {
     return `ssh://${this.target}`;
   }
   private sshArgs(remote: string) {
-    return ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", this.target, "--", remote];
+    // Reuse one connection for the many short commands a scan makes (not supported by Windows OpenSSH).
+    const mux = process.platform === "win32" ? [] : ["-o", "ControlMaster=auto", "-o", `ControlPath=${os.tmpdir()}/pp-ssh-%C`, "-o", "ControlPersist=120"];
+    return ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ...mux, this.target, "--", remote];
   }
   run(argv: string[], opts?: RunOptions) {
     return spawnCollect("ssh", this.sshArgs(argv.map(shQuote).join(" ")), opts);
@@ -142,7 +145,7 @@ export class SshHost implements Host {
     return r.stdout;
   }
   async writeFile(p: string, content: string) {
-    const tmp = await fs.mkdtemp((await import("node:os")).tmpdir() + "/pp-");
+    const tmp = await fs.mkdtemp(os.tmpdir() + "/pp-");
     const f = `${tmp}/content`;
     await fs.writeFile(f, content);
     try {

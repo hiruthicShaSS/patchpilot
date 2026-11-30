@@ -174,11 +174,16 @@ export class Researcher {
     if (!t) return [];
     const out: EvidenceSource[] = [];
     const urls: string[] = [];
-    if (f && t.nums[0] !== f.nums[0]) urls.push(`https://www.postgresql.org/docs/${t.nums[0]}/release-${t.nums[0]}.html`, `https://www.postgresql.org/docs/current/upgrading.html`);
-    else if (t.nums.length >= 2) urls.push(`https://www.postgresql.org/docs/release/${t.nums[0]}.${t.nums[1]}/`);
+    if (f && t.nums[0] !== f.nums[0]) urls.push(`https://www.postgresql.org/docs/release/${t.nums[0]}.0/`, `https://www.postgresql.org/docs/current/upgrading.html`);
+    else if (t.nums.length >= 2) {
+      // Every minor release between the two (newest first, capped): each may carry "if upgrading from earlier than X" notes.
+      const fromMinor = f?.nums[1] ?? 0;
+      for (let m = t.nums[1]!; m > fromMinor && urls.length < 8; m--) urls.push(`https://www.postgresql.org/docs/release/${t.nums[0]}.${m}/`);
+    }
+    const per = urls.length > 2 ? 3500 : 12000;
     for (const u of urls) {
       const res = await this.get(u);
-      if (res) out.push({ kind: "changelog", title: `PostgreSQL notes (${u.split("/").slice(-2).join("/")})`, url: u, text: condense(stripHtml(await res.text()), 12000) });
+      if (res) out.push({ kind: "changelog", title: `PostgreSQL notes (${u.split("/").filter(Boolean).slice(-1)[0]})`, url: u, text: condense(stripHtml(await res.text()), per) });
     }
     return out;
   }
