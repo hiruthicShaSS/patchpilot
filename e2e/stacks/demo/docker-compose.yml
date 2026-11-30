@@ -1,0 +1,35 @@
+# Throwaway stack for PatchPilot end-to-end tests. Safe to destroy.
+name: pp-demo
+services:
+  db:
+    image: postgres:16.2-alpine
+    environment:
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  # The healthcheck pins the exact version, so ANY upgrade of this service fails its
+  # health check — used to demonstrate PatchPilot's automatic rollback.
+  cache:
+    image: redis:7.2.4-alpine
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-server --version | grep -q 'v=7.2.4'"]
+      interval: 3s
+      retries: 3
+
+  web:
+    image: traefik/whoami:v1.10.0
+    depends_on: [db]
+    ports:
+      - "127.0.0.1:18080:80"
+
+volumes:
+  pgdata:
+  redisdata:

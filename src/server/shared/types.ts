@@ -1,0 +1,225 @@
+// Types shared between the server and the web UI. Keep this file dependency-free.
+
+export type StatefulKind = "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "volume";
+
+export interface MountInfo {
+  type: "volume" | "bind" | "tmpfs" | string;
+  /** Volume name for named volumes. */
+  name?: string;
+  /** Host path (bind) or volume mountpoint. */
+  source: string;
+  destination: string;
+  rw: boolean;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  /** Image reference as configured (e.g. `postgres:16-alpine`). */
+  image: string;
+  imageId: string;
+  repoDigests: string[];
+  registry: string;
+  repository: string;
+  tag: string;
+  state: string;
+  status: string;
+  health?: string;
+  created: string;
+  project?: string;
+  service?: string;
+  workingDir?: string;
+  configFiles: string[];
+  mounts: MountInfo[];
+  /** Environment variable NAMES only. Values are never read into PatchPilot. */
+  envNames: string[];
+  networks: string[];
+  dependsOn: string[];
+  ports: string[];
+  stateful: { kind: StatefulKind | null; reasons: string[] };
+  ociSource?: string;
+  ociVersion?: string;
+}
+
+export type UpdateKind = "digest" | "patch" | "minor" | "major";
+export type UpdateStatus = "up_to_date" | "update" | "untracked" | "error" | "unknown";
+
+export interface UpdateInfo {
+  status: UpdateStatus;
+  kind: UpdateKind | null;
+  currentTag: string;
+  currentVersion?: string;
+  /** The recommended target tag (same tag for digest updates). */
+  targetTag?: string;
+  candidates: Partial<Record<"patch" | "minor" | "major", string>>;
+  localDigest?: string;
+  remoteDigest?: string;
+  floating: boolean;
+  note?: string;
+  error?: string;
+  /** Rough pre-plan risk used for dashboard badges before an LLM plan exists. */
+  heuristicRisk: Risk | "untracked";
+}
+
+export type Risk = "safe" | "needs_backup" | "manual_steps" | "blocked";
+
+export interface ScanResult {
+  id: number;
+  startedAt: string;
+  finishedAt?: string;
+  host: string;
+  containers: Array<ContainerInfo & { update: UpdateInfo }>;
+  error?: string;
+}
+
+export const STEP_TYPES = [
+  "backup",
+  "edit_compose",
+  "pull",
+  "recreate",
+  "exec",
+  "wait_healthy",
+  "verify_http",
+  "restore",
+  "ask_user",
+] as const;
+export type StepType = (typeof STEP_TYPES)[number];
+
+export type BackupKind = "postgres" | "mysql" | "mongo" | "redis" | "volume";
+
+export interface PlanStep {
+  id: string;
+  type: StepType;
+  title: string;
+  why: string;
+  /** How success of this step is verified. */
+  verify: string;
+  service?: string;
+  container?: string;
+  backupKind?: BackupKind;
+  volume?: string;
+  image?: string;
+  envSet?: Array<{ name: string; value: string }>;
+  volumeSwap?: { from: string; to: string };
+  command?: string[];
+  url?: string;
+  expectStatus?: number;
+  timeoutSec?: number;
+  backupStepId?: string;
+  questionId?: string;
+  /** Set by the guard: exec steps always need explicit approval. */
+  requiresApproval?: boolean;
+  /** Set by the guard when it inserted this step itself. */
+  insertedByGuard?: boolean;
+}
+
+export interface BreakingChange {
+  title: string;
+  appliesToThisSetup: boolean;
+  why: string;
+  citation: { url: string; excerpt: string };
+  /** Set by the guard: the citation was found in the gathered evidence. */
+  verified?: boolean;
+}
+
+export interface PlanQuestion {
+  id: string;
+  prompt: string;
+  kind: "text" | "secret" | "email" | "url" | "choice";
+  options?: string[];
+  why: string;
+  envVar?: string;
+}
+
+export interface UpgradePlan {
+  summary: string;
+  releaseNotesSummary: string;
+  risk: Risk;
+  riskReason: string;
+  targetTag: string;
+  breakingChanges: BreakingChange[];
+  questions: PlanQuestion[];
+  steps: PlanStep[];
+  healthCheck: { type: "container_health" | "http"; url?: string; expectStatus?: number; timeoutSec: number };
+  rollback: PlanStep[];
+  assumptions: string[];
+}
+
+export interface GuardIssue {
+  level: "error" | "warning" | "fixed";
+  message: string;
+  stepId?: string;
+}
+
+export interface EvidenceSource {
+  kind: "github_release" | "changelog" | "dockerhub" | "label" | "note";
+  title: string;
+  url: string;
+  text: string;
+}
+
+export interface PlanRecord {
+  id: number;
+  containerName: string;
+  project?: string;
+  service?: string;
+  fromTag: string;
+  toTag: string;
+  status: "draft" | "needs_answers" | "ready" | "blocked" | "approved" | "rejected" | "error";
+  plan?: UpgradePlan;
+  issues: GuardIssue[];
+  review?: { verdict: string; issues: string[] };
+  evidence: EvidenceSource[];
+  /** Question ids that have answers. Values are never sent to the browser. */
+  answered: string[];
+  /** Non-secret answers, shown back to the user. */
+  answerPreview: Record<string, string>;
+  model?: string;
+  createdAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
+export type StepStatus = "pending" | "running" | "ok" | "failed" | "skipped" | "rolled_back";
+
+export interface RunRecord {
+  id: number;
+  planId: number;
+  containerName: string;
+  status: "running" | "succeeded" | "failed" | "rolled_back" | "rolling_back";
+  startedAt: string;
+  finishedAt?: string;
+  stepStatus: Record<string, StepStatus>;
+  steps: PlanStep[];
+  error?: string;
+  rollbackAvailable: boolean;
+}
+
+export interface RunLogLine {
+  seq: number;
+  ts: string;
+  stepId?: string;
+  stream: "info" | "stdout" | "stderr" | "error";
+  line: string;
+}
+
+export type RunEvent =
+  | { type: "log"; line: RunLogLine }
+  | { type: "step"; stepId: string; status: StepStatus }
+  | { type: "run"; status: RunRecord["status"]; error?: string };
+
+export interface PublicSettings {
+  geminiKeySet: boolean;
+  geminiKeySource: "env" | "stored" | null;
+  geminiKeyHint?: string;
+  planModel: string;
+  fastModel: string;
+  scanIntervalHours: number;
+  notifyEmail: string;
+  notifyWebhook: string;
+  smtpUrlSet: boolean;
+  backupDir: string;
+  hostMode: "local" | "ssh";
+  sshTarget: string;
+  composeCommand: string;
+}

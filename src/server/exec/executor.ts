@@ -1,0 +1,460 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Host, RunOptions } from "../host/host.js";
+import type { ContainerInfo, PlanQuestion, PlanStep, RunLogLine, StepStatus, UpgradePlan } from "../shared/types.js";
+import {
+  addEnvReference,
+  composeBinary,
+  editImage,
+  fileDefiningImage,
+  projectArgs,
+  shortVolumeName,
+  swapVolume,
+  upsertDotEnv,
+  lineDiff,
+} from "./compose.js";
+import { FORBIDDEN, executableText } from "../plan/guards.js";
+
+export interface BackupArtifact {
+  stepId: string;
+  kind: string;
+  container: string;
+  volume?: string;
+  file: string;
+  bytes: number;
+}
+
+/** Everything needed to undo a run, persisted after every step. */
+export interface RunState {
+  /** Original contents of every file PatchPilot changed, keyed by host path. */
+  originals: Record<string, string | null>;
+  backups: BackupArtifact[];
+  /** Services recreated during the run (they need recreating again on rollback). */
+  recreated: string[];
+  /** Containers whose data may have been changed by the new version. */
+  dataTouched: string[];
+  /** Volumes that were swapped out (the old one was left untouched). */
+  swappedVolumes: string[];
+  rollbackAvailable: boolean;
+}
+
+export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], rollbackAvailable: false });
+
+export interface ExecutorDeps {
+  host: Host;
+  runId: number;
+  plan: UpgradePlan;
+  /** Target container and the rest of its compose project, from the latest scan. */
+  container: ContainerInfo;
+  stack: ContainerInfo[];
+  answers: Record<string, string>;
+  backupDir: string;
+  helperImage: string;
+  log: (line: Omit<RunLogLine, "seq" | "ts">) => void;
+  setStep: (stepId: string, status: StepStatus) => void;
+  saveState: (s: RunState) => void;
+  state?: RunState;
+  /** Poll interval for health waits (tests shorten it). */
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const ANSWER_RE = /\{\{answer:([\w-]+)\}\}/g;
+
+export class StepError extends Error {}
+
+export class Executor {
+  state: RunState;
+  private compose: string[] | null = null;
+  private sleep: (ms: number) => Promise<void>;
+
+  constructor(private d: ExecutorDeps) {
+    this.state = d.state ?? emptyState();
+    this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  // ---------- helpers ----------
+  private info(line: string, stepId?: string) {
+    this.d.log({ stream: "info", line, stepId });
+  }
+
+  private secretValues(): string[] {
+    const secrets = new Set<string>();
+    for (const q of this.d.plan.questions as PlanQuestion[]) if (q.kind === "secret" && this.d.answers[q.id]) secrets.add(this.d.answers[q.id]!);
+    return [...secrets];
+  }
+
+  private async sh(argv: string[], stepId?: string, opts: RunOptions = {}) {
+    const shown = argv.join(" ");
+    this.d.log({ stream: "info", line: `$ ${this.mask(shown)}`, stepId });
+    const r = await this.d.host.run(argv, {
+      ...opts,
+      mask: this.secretValues(),
+      onLine: (line, stream) => this.d.log({ stream, line, stepId }),
+    });
+    return r;
+  }
+
+  private mask(s: string) {
+    let out = s;
+    for (const v of this.secretValues()) out = out.split(v).join("•••");
+    return out;
+  }
+
+  private async must(argv: string[], stepId: string, what: string, opts: RunOptions = {}) {
+    const r = await this.sh(argv, stepId, opts);
+    if (r.code !== 0) throw new StepError(`${what} failed (exit ${r.code}): ${this.mask(r.stderr.trim().split("\n").slice(-3).join(" "))}`);
+    return r;
+  }
+
+  private async composeCmd(): Promise<string[]> {
+    if (!this.compose) this.compose = [...(await composeBinary(this.d.host)), ...projectArgs(this.d.container)];
+    return this.compose;
+  }
+
+  private target(s: PlanStep): ContainerInfo {
+    const t = (s.container && this.d.stack.find((c) => c.name === s.container)) || (s.service && this.d.stack.find((c) => c.service === s.service));
+    if (!t) throw new StepError(`Step ${s.id} targets an unknown container`);
+    return t;
+  }
+
+  /** Current container name for a compose service (it may have been recreated). */
+  private async containerFor(t: ContainerInfo): Promise<string> {
+    if (!t.project || !t.service) return t.name;
+    const r = await this.d.host.run(["docker", "ps", "-a", "--filter", `label=com.docker.compose.project=${t.project}`,
+      "--filter", `label=com.docker.compose.service=${t.service}`, "--format", "{{.Names}}"]);
+    return r.stdout.split(/\s+/).filter(Boolean)[0] ?? t.name;
+  }
+
+  private async inspect(name: string): Promise<any | null> {
+    const r = await this.d.host.run(["docker", "inspect", name]);
+    if (r.code !== 0) return null;
+    return JSON.parse(r.stdout)[0] ?? null;
+  }
+
+  private substitute(v: string): string {
+    return v.replace(ANSWER_RE, (_, id: string) => {
+      const a = this.d.answers[id];
+      if (a === undefined) throw new StepError(`Question ${id} has no answer yet`);
+      return a;
+    });
+  }
+
+  private backupFile(stepId: string, name: string, ext: string) {
+    fs.mkdirSync(this.d.backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    return path.join(this.d.backupDir, `run${this.d.runId}-${stepId}-${name.replace(/[^\w.-]/g, "_")}-${stamp}.${ext}`);
+  }
+
+  private async rememberOriginal(file: string) {
+    if (file in this.state.originals) return;
+    const exists = await this.d.host.exists(file);
+    const text = exists ? await this.d.host.readFile(file) : null;
+    this.state.originals[file] = text;
+    if (text !== null) await this.d.host.writeFile(`${file}.patchpilot-run${this.d.runId}.bak`, text);
+    this.d.saveState(this.state);
+  }
+
+  // ---------- run ----------
+  async run(): Promise<void> {
+    // Defence in depth: refuse anything destructive even if the plan was tampered with after validation.
+    for (const s of this.d.plan.steps) {
+      const text = executableText(s);
+      for (const [re, why] of FORBIDDEN) if (re.test(text)) throw new StepError(`Refusing step ${s.id}: it ${why}`);
+    }
+    for (const s of this.d.plan.steps) {
+      this.d.setStep(s.id, "running");
+      this.info(`▶ ${s.title}`, s.id);
+      try {
+        await this.runStep(s);
+        this.d.setStep(s.id, "ok");
+        this.info(`✓ ${s.verify}`, s.id);
+      } catch (e) {
+        this.d.setStep(s.id, "failed");
+        this.d.log({ stream: "error", line: (e as Error).message, stepId: s.id });
+        throw e;
+      }
+      this.d.saveState(this.state);
+    }
+    // Final health check from the plan.
+    const hc = this.d.plan.healthCheck;
+    this.info(`Final health check (${hc.type})`);
+    if (hc.type === "http" && hc.url) await this.verifyHttp(this.d.container, hc.url, hc.expectStatus ?? 200, hc.timeoutSec, "health");
+    else await this.waitHealthy(this.d.container, hc.timeoutSec, "health");
+    this.info("All steps completed and the service is healthy.");
+  }
+
+  async runStep(s: PlanStep): Promise<void> {
+    switch (s.type) {
+      case "backup":
+        return this.backup(s);
+      case "edit_compose":
+        return this.editCompose(s);
+      case "pull": {
+        const t = this.target(s);
+        await this.must([...(await this.composeCmd()), "pull", t.service!], s.id, "Pull");
+        return;
+      }
+      case "recreate": {
+        const t = this.target(s);
+        this.state.rollbackAvailable = true;
+        if (!this.state.recreated.includes(t.service!)) this.state.recreated.push(t.service!);
+        if (t.stateful.kind && !this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
+        this.d.saveState(this.state);
+        await this.must([...(await this.composeCmd()), "up", "-d", "--no-deps", t.service!], s.id, "Recreate");
+        const name = await this.containerFor(t);
+        const info = await this.inspect(name);
+        if (!info || info.State?.Status !== "running" && info.State?.Status !== "restarting") throw new StepError(`${name} is not running after recreate (${info?.State?.Status ?? "missing"})`);
+        if (s.image || t.name === this.d.container.name) this.info(`${name} now runs ${info.Config?.Image} (${String(info.Image).slice(7, 19)})`, s.id);
+        return;
+      }
+      case "exec": {
+        const t = this.target(s);
+        if (!s.command?.length) throw new StepError("exec step without a command");
+        if (t.stateful.kind && !this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
+        this.state.rollbackAvailable = true;
+        const cmd = s.command.map((a) => this.substitute(a));
+        await this.must(["docker", "exec", await this.containerFor(t), ...cmd], s.id, "Command", { timeoutMs: (s.timeoutSec ?? 900) * 1000 });
+        return;
+      }
+      case "wait_healthy":
+        return this.waitHealthy(this.target(s), s.timeoutSec ?? 120, s.id);
+      case "verify_http":
+        return this.verifyHttp(this.target(s), s.url!, s.expectStatus ?? 200, s.timeoutSec ?? 60, s.id);
+      case "restore":
+        return this.restore(s);
+      case "ask_user":
+        if (!s.questionId || this.d.answers[s.questionId] === undefined) throw new StepError(`Question ${s.questionId} is unanswered`);
+        this.info("Answer provided.", s.id);
+        return;
+    }
+  }
+
+  // ---------- backups ----------
+  private async backup(s: PlanStep) {
+    const t = this.target(s);
+    const name = await this.containerFor(t);
+    const kind = s.backupKind ?? "volume";
+    let file: string;
+    if (kind === "postgres") {
+      file = this.backupFile(s.id, name, "sql");
+      await this.must(["docker", "exec", name, "sh", "-c", 'pg_dumpall -U "${POSTGRES_USER:-postgres}" --clean --if-exists'], s.id, "pg_dumpall", { stdoutFile: file, timeoutMs: 3600_000 });
+    } else if (kind === "mysql") {
+      file = this.backupFile(s.id, name, "sql");
+      const script = 'D=mysqldump; command -v mariadb-dump >/dev/null 2>&1 && D=mariadb-dump; P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; exec $D --all-databases --single-transaction --routines --events -uroot ${P:+-p"$P"}';
+      await this.must(["docker", "exec", name, "sh", "-c", script], s.id, "mysqldump", { stdoutFile: file, timeoutMs: 3600_000 });
+    } else if (kind === "mongo") {
+      file = this.backupFile(s.id, name, "archive.gz");
+      const script = 'exec mongodump --archive --gzip ${MONGO_INITDB_ROOT_USERNAME:+-u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin}';
+      await this.must(["docker", "exec", name, "sh", "-c", script], s.id, "mongodump", { stdoutFile: file, timeoutMs: 3600_000 });
+    } else if (kind === "redis") {
+      file = this.backupFile(s.id, name, "rdb.tar");
+      const cli = 'redis-cli ${REDIS_PASSWORD:+-a "$REDIS_PASSWORD" --no-auth-warning}';
+      const before = (await this.must(["docker", "exec", name, "sh", "-c", `${cli} LASTSAVE`], s.id, "LASTSAVE")).stdout.trim();
+      await this.must(["docker", "exec", name, "sh", "-c", `${cli} BGSAVE`], s.id, "BGSAVE");
+      let saved = false;
+      for (let i = 0; i < 120 && !saved; i++) {
+        await this.sleep(this.d.pollMs ?? 1000);
+        const now = (await this.d.host.run(["docker", "exec", name, "sh", "-c", `${cli} LASTSAVE`])).stdout.trim();
+        saved = now !== before && now !== "";
+      }
+      if (!saved) throw new StepError("Redis BGSAVE did not finish in time");
+      const dir = (await this.d.host.run(["docker", "exec", name, "sh", "-c", `${cli} CONFIG GET dir | tail -n 1`])).stdout.trim() || "/data";
+      await this.must(["docker", "cp", `${name}:${dir.replace(/\/$/, "")}/dump.rdb`, "-"], s.id, "Copy dump.rdb", { stdoutFile: file });
+    } else {
+      const vol = s.volume!;
+      file = this.backupFile(s.id, vol, "tar.gz");
+      await this.archiveVolume(t, name, vol, file, s.id);
+    }
+    const bytes = fs.existsSync(file) ? fs.statSync(file).size : 0;
+    if (bytes === 0) throw new StepError(`Backup ${path.basename(file)} is empty`);
+    this.state.backups.push({ stepId: s.id, kind, container: name, volume: s.volume, file, bytes });
+    this.info(`Saved ${path.basename(file)} (${(bytes / 1024 / 1024).toFixed(2)} MB)`, s.id);
+  }
+
+  /** Tar a volume through a throwaway helper container. Stateful containers are stopped briefly for a consistent copy. */
+  private async archiveVolume(t: ContainerInfo, name: string, vol: string, file: string, stepId: string) {
+    const info = await this.inspect(name);
+    const running = info?.State?.Status === "running";
+    const stop = running && Boolean(t.stateful.kind);
+    if (stop) await this.must(["docker", "stop", "-t", "60", name], stepId, "Stop for consistent backup");
+    try {
+      await this.must(["docker", "run", "--rm", "-v", `${vol}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Archive volume", { stdoutFile: file, timeoutMs: 3600_000 });
+    } finally {
+      if (stop) await this.must(["docker", "start", name], stepId, "Restart after backup");
+    }
+  }
+
+  // ---------- compose edits ----------
+  private async editCompose(s: PlanStep) {
+    const t = this.target(s);
+    const files = t.configFiles;
+    const texts = await Promise.all(files.map(async (p) => ({ path: p, text: await this.d.host.readFile(p) })));
+    const dotEnv = `${(t.workingDir ?? path.posix.dirname(files[0]!)).replace(/[\\/]+$/, "")}/.env`;
+    const envVars: Record<string, string> = {};
+
+    if (s.image) {
+      const file = fileDefiningImage(texts, t.service!) ?? files[0]!;
+      const entry = texts.find((x) => x.path === file)!;
+      const res = editImage(entry.text, t.service!, s.image);
+      if (res.envVar) {
+        envVars[res.envVar.name] = res.envVar.value;
+        this.info(`Image is set through \${${res.envVar.name}}; updating .env instead.`, s.id);
+      } else if (res.changed) {
+        await this.rememberOriginal(file);
+        this.info(`--- ${file}\n${lineDiff(entry.text, res.text)}`, s.id);
+        entry.text = res.text;
+        await this.d.host.writeFile(file, res.text);
+      } else this.info(`Image already ${s.image}.`, s.id);
+    }
+    if (s.volumeSwap) {
+      const from = shortVolumeName(s.volumeSwap.from, t.project);
+      const to = shortVolumeName(s.volumeSwap.to, t.project);
+      const entry = texts.find((x) => x.text.includes(from)) ?? texts[0]!;
+      await this.rememberOriginal(entry.path);
+      const next = swapVolume(entry.text, t.service!, from, to);
+      this.info(`--- ${entry.path}\n${lineDiff(entry.text, next)}`, s.id);
+      entry.text = next;
+      await this.d.host.writeFile(entry.path, next);
+      this.state.swappedVolumes.push(from);
+    }
+    if (s.envSet?.length) {
+      const names: string[] = [];
+      for (const e of s.envSet) {
+        envVars[e.name] = this.substitute(e.value);
+        names.push(e.name);
+      }
+      const entry = texts.find((x) => x.path === (fileDefiningImage(texts, t.service!) ?? files[0])) ?? texts[0]!;
+      await this.rememberOriginal(entry.path);
+      const next = addEnvReference(entry.text, t.service!, names);
+      this.info(`--- ${entry.path}\n${lineDiff(entry.text, next)}`, s.id);
+      entry.text = next;
+      await this.d.host.writeFile(entry.path, next);
+    }
+    if (Object.keys(envVars).length) {
+      await this.rememberOriginal(dotEnv);
+      const cur = this.state.originals[dotEnv] !== null && (await this.d.host.exists(dotEnv)) ? await this.d.host.readFile(dotEnv) : "";
+      await this.d.host.writeFile(dotEnv, upsertDotEnv(cur, envVars));
+      this.info(`Updated ${Object.keys(envVars).join(", ")} in ${dotEnv} (values hidden).`, s.id);
+    }
+    // Verify: compose still parses the project.
+    const r = await this.sh([...(await this.composeCmd()), "config", "-q"], s.id);
+    if (r.code !== 0) throw new StepError(`Compose file no longer validates: ${r.stderr.trim().split("\n").slice(-2).join(" ")}`);
+    this.state.rollbackAvailable = true;
+  }
+
+  // ---------- health ----------
+  async waitHealthy(t: ContainerInfo, timeoutSec: number, stepId: string) {
+    const deadline = Date.now() + timeoutSec * 1000;
+    let stableSince = 0;
+    let lastRestarts = -1;
+    const poll = this.d.pollMs ?? 2000;
+    while (Date.now() < deadline) {
+      const name = await this.containerFor(t);
+      const info = await this.inspect(name);
+      const st = info?.State;
+      if (!st) throw new StepError(`${name} disappeared`);
+      if (st.Status === "exited" || st.Status === "dead") throw new StepError(`${name} exited with code ${st.ExitCode}`);
+      if (st.Health) {
+        if (st.Health.Status === "healthy") return this.info(`${name} is healthy.`, stepId);
+        if (st.Health.Status === "unhealthy") throw new StepError(`${name} is unhealthy: ${st.Health.Log?.at(-1)?.Output?.trim() ?? ""}`);
+      } else if (st.Status === "running") {
+        const restarts = info.RestartCount ?? 0;
+        if (restarts !== lastRestarts) {
+          lastRestarts = restarts;
+          stableSince = Date.now();
+        } else if (Date.now() - stableSince >= Math.min(15000, timeoutSec * 500)) {
+          return this.info(`${name} has been running without restarts (no healthcheck defined).`, stepId);
+        }
+      }
+      await this.sleep(poll);
+    }
+    throw new StepError(`${t.name} did not become healthy within ${timeoutSec}s`);
+  }
+
+  /** HTTP check from inside the container's network namespace, so localhost URLs work without published ports. */
+  async verifyHttp(t: ContainerInfo, url: string, expect: number, timeoutSec: number, stepId: string) {
+    const deadline = Date.now() + timeoutSec * 1000;
+    let last = "";
+    while (Date.now() < deadline) {
+      const name = await this.containerFor(t);
+      const r = await this.d.host.run(["docker", "run", "--rm", "--network", `container:${name}`, this.d.helperImage,
+        "wget", "-q", "-S", "-O", "/dev/null", "-T", "10", url], { timeoutMs: 30000 });
+      const m = /HTTP\/[\d.]+\s+(\d{3})/g;
+      let status = 0;
+      for (const x of (r.stderr + r.stdout).matchAll(m)) status = Number(x[1]);
+      last = status ? `HTTP ${status}` : r.stderr.trim().split("\n").pop() ?? "";
+      if (status === expect) return this.info(`${url} → ${status}`, stepId);
+      await this.sleep(this.d.pollMs ?? 3000);
+    }
+    throw new StepError(`${url} did not return ${expect} within ${timeoutSec}s (last: ${last})`);
+  }
+
+  // ---------- restore ----------
+  private async restore(s: PlanStep) {
+    const b = this.state.backups.find((x) => x.stepId === s.backupStepId);
+    if (!b) throw new StepError(`Backup ${s.backupStepId} was not taken in this run`);
+    const t = this.target(s);
+    const name = await this.containerFor(t);
+    if (b.kind === "postgres") {
+      await this.must(["docker", "exec", "-i", name, "sh", "-c", 'psql -q -U "${POSTGRES_USER:-postgres}" -d postgres -v ON_ERROR_STOP=0'], s.id, "psql restore", { stdinFile: b.file, timeoutMs: 3600_000 });
+    } else if (b.kind === "mysql") {
+      await this.must(["docker", "exec", "-i", name, "sh", "-c", 'C=mysql; command -v mariadb >/dev/null 2>&1 && C=mariadb; P="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; exec $C -uroot ${P:+-p"$P"}'], s.id, "mysql restore", { stdinFile: b.file, timeoutMs: 3600_000 });
+    } else if (b.kind === "mongo") {
+      await this.must(["docker", "exec", "-i", name, "sh", "-c", 'exec mongorestore --archive --gzip ${MONGO_INITDB_ROOT_USERNAME:+-u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin}'], s.id, "mongorestore", { stdinFile: b.file, timeoutMs: 3600_000 });
+    } else if (b.kind === "volume" && b.volume) {
+      await this.restoreVolume(t, b, s.id);
+    } else throw new StepError(`Cannot restore a ${b.kind} backup in place; use the volume backup.`);
+    this.state.dataTouched.push(t.name);
+  }
+
+  /** Replace a volume's contents with an archive. Takes a safety archive of the current contents first. */
+  private async restoreVolume(t: ContainerInfo, b: BackupArtifact, stepId: string) {
+    const name = await this.containerFor(t);
+    const safety = this.backupFile(`${stepId}-prerestore`, b.volume!, "tar.gz");
+    const info = await this.inspect(name);
+    if (info?.State?.Status === "running") await this.must(["docker", "stop", "-t", "60", name], stepId, "Stop before restore");
+    await this.must(["docker", "run", "--rm", "-v", `${b.volume}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Safety archive", { stdoutFile: safety });
+    this.info(`Current contents saved to ${path.basename(safety)} before restoring.`, stepId);
+    await this.must(["docker", "run", "--rm", "-i", "-v", `${b.volume}:/data`, this.d.helperImage, "sh", "-c", "find /data -mindepth 1 -delete && tar xzf - -C /data"], stepId, "Restore volume", { stdinFile: b.file });
+  }
+
+  // ---------- rollback ----------
+  /** Undo everything this run changed: files, then data (where the new version touched it), then containers. */
+  async rollback(reason: string): Promise<void> {
+    const rid = "rollback";
+    this.info(`↩ Rolling back: ${reason}`, rid);
+    for (const [file, text] of Object.entries(this.state.originals)) {
+      if (text === null) {
+        this.info(`${file} did not exist before; leaving the new copy in place (harmless without references).`, rid);
+        continue;
+      }
+      await this.d.host.writeFile(file, text);
+      this.info(`Restored ${file}`, rid);
+    }
+    const services = [...this.state.recreated];
+    // Restore volume data for stateful containers the new version ran against (unless their volume was swapped out).
+    for (const b of this.state.backups.filter((x) => x.kind === "volume" && x.volume)) {
+      const t = this.d.stack.find((c) => c.name === b.container) ?? this.d.stack.find((c) => c.mounts.some((m) => m.name === b.volume));
+      if (!t || !this.state.dataTouched.includes(t.name)) continue;
+      if (this.state.swappedVolumes.includes(shortVolumeName(b.volume!, t.project))) {
+        this.info(`Volume ${b.volume} was never modified (new version used a new volume); keeping it.`, rid);
+        continue;
+      }
+      if (t.service) await this.sh([...(await this.composeCmd()), "stop", t.service], rid);
+      await this.restoreVolume(t, b, rid);
+      this.info(`Restored ${b.volume} from ${path.basename(b.file)}`, rid);
+      if (t.service && !services.includes(t.service)) services.push(t.service);
+    }
+    if (services.length) {
+      await this.must([...(await this.composeCmd()), "up", "-d", "--no-deps", ...services], rid, "Recreate previous version");
+      for (const svc of services) {
+        const t = this.d.stack.find((c) => c.service === svc);
+        if (t) await this.waitHealthy(t, Math.max(60, this.d.plan.healthCheck.timeoutSec), rid);
+      }
+    }
+    this.state.rollbackAvailable = false;
+    this.d.saveState(this.state);
+    this.info("Rollback finished; the previous version is running.", rid);
+  }
+}
