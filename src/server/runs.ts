@@ -10,6 +10,7 @@ import { getApiKey, getHostById, getSettings } from "./settings.js";
 import type { Host } from "./host/host.js";
 import { config } from "./config.js";
 import { notify } from "./notify.js";
+import { scan } from "./scanner.js";
 import { learn } from "./memory.js";
 import { aiProfile } from "./llm/budget.js";
 import { log, redact } from "./log.js";
@@ -313,6 +314,11 @@ function finish(runId: number, hostId: number) {
   live.delete(runId);
   loggers.delete(runId);
   activeRuns.delete(hostId);
+  // The containers just changed: rescan so the dashboard shows what is running now instead of the
+  // pre-upgrade scan (which would still list the update that was just applied).
+  makeLogger(runId)({ stream: "info", line: "Rescanning the host so the dashboard shows the new state.", stepId: "rescan" });
+  loggers.delete(runId);
+  scan(hostId).catch((e) => log.warn(`Rescan after run ${runId} failed`, e));
 }
 
 /** Manual rollback: of a paused run, or of a finished run (the "Roll back" button). */
