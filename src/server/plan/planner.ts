@@ -98,6 +98,32 @@ export async function startStackPlan(hostId: number, project: string, selections
   return getPlan(id)!;
 }
 
+/**
+ * A plan for a routine update without any AI call: the safety checks alone build it (backups of stateful
+ * data, the tag change, pull, recreate, health check, rollback). Used for automatic new-build and patch
+ * updates.
+ */
+export function createRoutinePlan(hostId: number, containerName: string): PlanRecord {
+  const found = findContainer(hostId, containerName);
+  if (!found) throw new Error(`Container ${containerName} not found in the latest scan.`);
+  const { container, stack } = found;
+  const u = container.update;
+  if (!u?.targetTag || u.status !== "update") throw new Error(`${containerName} has no pending update.`);
+  const ctx: PlanContext = { container, stack, fromTag: container.tag, toTag: u.targetTag, updateKind: u.kind, evidence: [] };
+  const what = u.kind === "digest" ? `the newest build of ${u.targetTag}` : `${u.targetTag} (${u.kind})`;
+  const draft: UpgradePlan = {
+    summary: `Routine update of ${container.service ?? container.name} to ${what}, applied automatically.`,
+    releaseNotesSummary: "", risk: "safe", riskReason: u.kind === "digest" ? "Same tag, new build." : "Patch release on the same version line.",
+    targetTag: u.targetTag, breakingChanges: [], questions: [], steps: [], healthCheck: { type: "container_health", timeoutSec: 180 }, rollback: [],
+    assumptions: ["Built by PatchPilot's safety checks without AI: back up, update, health-check, roll back on failure."],
+  };
+  const guarded = guardPlan(draft, ctx);
+  const id = createPlan({ hostId, containerName, project: container.project, service: container.service, fromTag: container.tag, toTag: u.targetTag, context: { ...ctx, evidence: undefined } });
+  updatePlan(id, { plan: guarded.plan, issues: guarded.issues, status: guarded.blocked ? "blocked" : "ready", model: "routine (no AI)", planned: true,
+    review: { verdict: "skipped", issues: ["Routine update: built by the safety checks, no AI involved."] } });
+  return getPlan(id)!;
+}
+
 /** Store answers (encrypted) and re-plan with them. */
 export function answerPlan(id: number, answers: Record<string, string>): PlanRecord {
   const rec = getPlan(id);

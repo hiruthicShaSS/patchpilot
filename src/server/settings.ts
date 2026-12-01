@@ -29,6 +29,10 @@ export interface Settings {
   currency: string;
   /** Releases younger than this many days are not applied automatically (security fixes excepted). */
   maturityDays: number;
+  /** Updates that apply on their own: "off", "digest", "patch" or "minor" (never majors). */
+  autoUpdate: "off" | "digest" | "patch" | "minor";
+  /** "02-05" style window (server time) for automatic updates; "" = any time. */
+  autoWindow: string;
 }
 
 const DEFAULTS: Settings = {
@@ -47,6 +51,8 @@ const DEFAULTS: Settings = {
   aiMode: "balanced",
   currency: "",
   maturityDays: 3,
+  autoUpdate: "off",
+  autoWindow: "",
 };
 
 const key = (accountId: number, k: string) => `a${accountId}:${k}`;
@@ -72,6 +78,8 @@ export function saveSettings(accountId: number, patch: Partial<Settings> & { smt
   next.onFailure = next.onFailure === "rollback" ? "rollback" : "ask";
   next.aiMode = ["economy", "balanced", "thorough"].includes(next.aiMode) ? next.aiMode : "balanced";
   next.currency = /^[A-Z]{3}$/.test(String(next.currency ?? "")) ? next.currency : "";
+  next.autoUpdate = ["off", "digest", "patch", "minor"].includes(next.autoUpdate) ? next.autoUpdate : "off";
+  next.autoWindow = /^\s*\d{1,2}\s*-\s*\d{1,2}\s*$/.test(String(next.autoWindow ?? "")) ? String(next.autoWindow).replace(/\s+/g, "") : "";
   next.maturityDays = Math.max(0, Math.min(60, Math.round(Number(next.maturityDays) || 0)));
   next.failureTimeoutMinutes = Math.max(0, Math.min(24 * 60, Math.round(Number(next.failureTimeoutMinutes) || 0)));
   // Tenants of a managed instance must not choose where the server writes files.

@@ -176,5 +176,6 @@ export function toContainerInfo(c: any, img: any, projectDeps: Map<string, Recor
     ociSource: imgLabels[L.ociSource] || imgLabels[L.ociUrl] || undefined,
     ociVersion: imgLabels[L.ociVersion] || undefined,
     ociDocs: imgLabels[L.ociDocs] || (imgLabels[L.ociUrl] && !/github\.com/.test(imgLabels[L.ociUrl]!) ? imgLabels[L.ociUrl] : undefined),
+    autoPolicy: ["off", "digest", "patch", "minor"].includes(labels["patchpilot.auto"] ?? "") ? (labels["patchpilot.auto"] as ContainerInfo["autoPolicy"]) : undefined,
   };
 }

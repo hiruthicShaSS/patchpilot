@@ -33,6 +33,12 @@ Tools like Diun, What's Up Docker, dockcheck and Renovate tell you *that* an upd
 - **AI cost you can see and control**: every Gemini call is metered (input, cached, output and thinking tokens, web searches) and priced at Google's list prices in your own currency. Plans show their cost, runs show *plan + this run = total*, and Settings shows the month. Three cost modes: **Economy** (Flash everywhere, about 90% cheaper), **Balanced** (default: Pro plans with medium thinking, Flash reviews only risky plans, about 70% cheaper than full Pro), **Thorough** (Pro with full thinking for everything). Prompts put the large shared context first so Gemini's implicit cache can discount repeats, release notes are condensed, the Docker Hub description and web search are only used when real notes are thin, and successful runs don't call the AI at all.
 - **Updates vs. upgrades**: an *update* stays on your tag's version line (new build, patch, minor); an *upgrade* moves to a new major. They're counted and offered separately, never chosen for you, and every plan states in plain words what it changes and what it leaves out.
 - **Pick any version**: the suggested target is the smallest safe step, but you can open **Versions** on any container (or **Change version** on a plan) to see every newer release with the same tag format and plan exactly that one.
+- **Restore points**: every service (or upgrade stage) that passes its health check becomes a restore point. If a later step fails you can keep what already worked and undo only the rest, or roll back everything.
+- **Upgrades that can't skip versions**: Nextcloud (one major at a time), MongoDB (each release series), MySQL (5.7 → 8.0 → 8.4) and GitLab (its required stops) are upgraded in stages, each backed up and health-checked, using tags that really exist in the registry.
+- **Data checked after a restore**: before a PostgreSQL or MySQL/MariaDB dump, every table's row count is recorded; after restoring into the new version, a missing table or a different count stops the run.
+- **Security advisories and release age**: each update shows the published advisories affecting your running version and whether the update fixes them, plus how old the new release is.
+- **Release groups**: services from the same publisher on the same version (an app and its worker or ML service) are flagged and planned together.
+- **Automatic routine updates (opt-in)**: new builds, patches and optionally minors can apply on their own, inside a time window, after a minimum release age (security fixes skip the wait). New builds and patches use a deterministic plan with no AI cost; majors are never automatic; a failed automatic update rolls back at once. Per container: `patchpilot.auto=off|digest|patch|minor`.
 - **Learns how you work**: tell it your preferences once (*About you & your setup*), and it keeps an editable memory of lessons from answers, rejected plans, failed runs and rollbacks. Relevant lessons go into every future plan.
 - **Self-hosted or managed**: run it yourself as one container, or run a multi-account instance where each machine only needs a small **agent** that connects out over WebSocket. No ports to open, backups stay on the machine.
 
@@ -75,6 +81,7 @@ If you can't mount at the same path (for example Docker Desktop on Windows), set
 | `GEMINI_API_KEY` | | Optional; a key saved in Settings takes precedence. |
 | `PATCHPILOT_PLAN_MODEL` / `PATCHPILOT_FAST_MODEL` | `gemini-3.1-pro-preview` / `gemini-3.8-flash` | Also selectable in Settings from the models your key can use. If the planning model is unavailable, PatchPilot falls back to the next one. |
 | `PATCHPILOT_EXCLUDE` | | Comma-separated container or project names (`*` wildcards) that PatchPilot never inspects or touches. Containers labelled `patchpilot.ignore=true` are skipped too, PatchPilot itself included. |
+| *(label)* `patchpilot.auto` | | Per-container automatic updates: `off`, `digest`, `patch` or `minor`; overrides the account setting. |
 | `GITHUB_TOKEN` | | Raises the GitHub API rate limit for release-note research (no scopes needed). |
 | `PATCHPILOT_SCAN_INTERVAL_HOURS` | `12` | `0` turns off scheduled scans. |
 | `PATCHPILOT_HOST_MODE` / `PATCHPILOT_SSH_TARGET` | `local` | `ssh` + `user@host` to manage a remote engine over SSH (mount your key and `known_hosts` into `/root/.ssh`). |
@@ -169,7 +176,7 @@ npm run typecheck
 npm run build && npm start
 ```
 
-Stack: TypeScript, Fastify, SQLite (`node:sqlite`, no native modules), React 19 + Vite + Tailwind v4, lucide icons. Runtime image: about 35 MB of RAM at idle.
+Stack: TypeScript, Fastify, SQLite (`node:sqlite`, no native modules), React 19 + Vite + Tailwind v4, lucide icons. The runtime image is plain Alpine with the Node binary, the Docker CLI and compose, and one bundled server file (no `node_modules`): about 75 MB to download and about 30 MB of RAM at idle, capped at 192 MB and one CPU by the compose file. Backup helpers run with a low CPU weight so they never starve your apps.
 
 ### End-to-end test stack
 

@@ -406,6 +406,8 @@ export async function registerRoutes(app: FastifyInstance) {
       failureTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
       aiMode: z.enum(["economy", "balanced", "thorough"]).optional(),
       maturityDays: z.number().int().min(0).max(60).optional(),
+      autoUpdate: z.enum(["off", "digest", "patch", "minor"]).optional(),
+      autoWindow: z.string().max(20).optional(),
       currency: z.string().regex(/^([A-Z]{3})?$/).optional(),
     }).parse(req.body);
     saveSettings(acct(req), body);

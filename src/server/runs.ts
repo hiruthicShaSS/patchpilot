@@ -82,7 +82,21 @@ async function makeExecutor(runId: number, planId: number, hostId: number, state
   return { ex, accountId: hostRec.accountId, found, rec };
 }
 
-export function approveAndRun(planId: number, opts: ApproveOptions): RunRecord {
+/** Resolves when a run has finished (succeeded, failed, rolled back or partly upgraded). */
+export async function waitForRun(runId: number, timeoutMs = 6 * 3600_000): Promise<RunRecord> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const r = getRun(runId)!;
+    if (["succeeded", "failed", "rolled_back", "partial"].includes(r.status)) return r;
+    if (Date.now() > until) throw new Error(`Run #${runId} did not finish in time`);
+    await new Promise((res) => setTimeout(res, 3000));
+  }
+}
+
+/** Runs started by automatic updates: nobody is watching, so a failure rolls back at once. */
+const autoRuns = new Set<number>();
+
+export function approveAndRun(planId: number, opts: ApproveOptions, how: { auto?: boolean } = {}): RunRecord {
   const rec = getPlan(planId);
   if (!rec?.plan) throw new Error("Plan not found");
   const hostId = rec.hostId;
@@ -105,6 +119,7 @@ export function approveAndRun(planId: number, opts: ApproveOptions): RunRecord {
   const runId = createRun(hostId, planId, rec.containerName, plan.steps, stepStatus);
   updatePlan(planId, { status: "approved" });
   activeRuns.set(hostId, runId);
+  if (how.auto) autoRuns.add(runId);
   void execute(runId, planId, hostId, stepStatus);
   return getRun(runId)!;
 }
@@ -181,7 +196,7 @@ async function proceed(runId: number, hostId: number, from: number) {
       finish(runId, hostId);
       return;
     }
-    if (settings.onFailure === "rollback") return void doRollback(runId, hostId, failure.message);
+    if (settings.onFailure === "rollback" || autoRuns.has(runId)) return void doRollback(runId, hostId, failure.message);
     await pause(runId, hostId, failure, settings.failureTimeoutMinutes);
   }
 }
@@ -347,6 +362,7 @@ async function doPartialRollback(runId: number, hostId: number, reason: string) 
 }
 
 function finish(runId: number, hostId: number) {
+  autoRuns.delete(runId);
   const l = live.get(runId);
   if (l) clearTimeout(l.timer);
   live.delete(runId);

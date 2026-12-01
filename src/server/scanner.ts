@@ -2,6 +2,7 @@ import { createScan, finishScan, housekeeping, latestScan, listHosts } from "./d
 import { discover } from "./docker/discovery.js";
 import { UpdateChecker, mapLimit } from "./updates.js";
 import { enrichScan } from "./intel.js";
+import { maybeAutoApply } from "./autoapply.js";
 import { getHostById, getSettings } from "./settings.js";
 import { isAgentOnline } from "./agent/hub.js";
 import { config } from "./config.js";
@@ -63,6 +64,11 @@ export function scheduleScans() {
       if (hours <= 0) continue;
       const last = latestScan(h.id)?.finishedAt;
       if (!last || Date.now() - Date.parse(last) >= hours * 3600_000 - 60_000) scan(h.id).catch(() => {});
+      try {
+        maybeAutoApply(h.id);
+      } catch (e) {
+        log.warn(`Automatic updates check for host ${h.id} failed`, e);
+      }
     }
   };
   let lastHousekeeping = 0;

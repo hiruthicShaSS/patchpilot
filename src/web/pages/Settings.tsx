@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bell, Brain, Check, Coins, HardDrive, KeyRound, LifeBuoy, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { Bell, Brain, Check, Coins, HardDrive, KeyRound, LifeBuoy, Pencil, Plus, RefreshCcwDot, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { api, type MemoryEntry, type PublicSettings } from "../api";
 import { useSession } from "../session";
 import { Badge, Button, Card, Field, Spinner, cx, inputCls, timeAgo } from "../ui";
@@ -251,6 +251,36 @@ export function SettingsPage() {
           Learn from each interaction (uses the fast model; secrets are never stored)
         </label>
         <MemoryList />
+      </Section>
+
+      <Section icon={<RefreshCcwDot className="size-4" />} title="Automatic updates" desc="Let routine updates apply on their own. New major versions are never automatic; you always choose those.">
+        <div className="grid gap-2 sm:grid-cols-2">
+          {([
+            ["off", "Off", "Nothing happens until you approve a plan."],
+            ["digest", "New builds only", "Same tag, newer image (e.g. :latest, :16-alpine). No AI cost."],
+            ["patch", "Up to patch releases", "Bug and security fixes on your version line. No AI cost."],
+            ["minor", "Up to minor releases", "Also minor versions; these get an AI plan and only run if it finds nothing risky."],
+          ] as const).map(([val, label, hint]) => (
+            <button key={val} onClick={() => set({ autoUpdate: val })}
+              className={`rounded-lg border px-3 py-2 text-left text-sm ${v.autoUpdate === val ? "border-accent bg-accent/5" : "border-line hover:bg-panel-2"}`}>
+              <div className="font-medium">{label}</div>
+              <div className="text-xs text-muted">{hint}</div>
+            </button>
+          ))}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Wait for new releases (days)" hint="Lets early bugs surface first. Releases that fix a security advisory in your version skip the wait. 0 = no wait.">
+            <input className={`${inputCls} w-32`} type="number" min={0} max={60} value={v.maturityDays} onChange={(e) => set({ maturityDays: Number(e.target.value) })} />
+          </Field>
+          <Field label="Only between (hours, server time)" hint='For example 02-05, or 22-04 across midnight. Empty = any time. Runs at most once a day.'>
+            <input className={`${inputCls} w-32 font-mono`} placeholder="02-05" value={v.autoWindow} onChange={(e) => set({ autoWindow: e.target.value })} />
+          </Field>
+        </div>
+        <p className="text-xs text-muted">
+          Every automatic update backs up stateful data first, is health-checked, and rolls back immediately if anything fails (that version is then left for you).
+          One update at a time per host; you get one summary notification. Override per container with the label{" "}
+          <code className="font-mono">patchpilot.auto=off|digest|patch|minor</code>. Services that ship together (release groups) are left for you to plan.
+        </p>
       </Section>
 
       <Section icon={<LifeBuoy className="size-4" />} title="When a step fails" desc="What PatchPilot does if a step or health check fails during an upgrade.">

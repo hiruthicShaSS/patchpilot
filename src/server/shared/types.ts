@@ -46,6 +46,8 @@ export interface ContainerInfo {
    * worker). They ship together, so they should be updated together.
    */
   releaseGroup?: string[];
+  /** The container's `patchpilot.auto` label (off, digest, patch, minor), overriding the account setting. */
+  autoPolicy?: "off" | "digest" | "patch" | "minor";
 }
 
 export interface SecurityAdvisory {
@@ -337,6 +339,10 @@ export interface PublicSettings {
   currency: string;
   /** Releases younger than this are shown but not applied automatically (unless they fix a vulnerability). */
   maturityDays: number;
+  /** Which updates apply on their own: off (default), new builds only, up to patch, or up to minor. Never majors. */
+  autoUpdate: "off" | "digest" | "patch" | "minor";
+  /** Hours when automatic updates may run, e.g. "02-05" (server time); empty = any time. */
+  autoWindow: string;
 }
 
 export interface AccountInfo {
