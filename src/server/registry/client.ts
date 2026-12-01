@@ -86,6 +86,28 @@ export class RegistryClient {
     return digest;
   }
 
+  /**
+   * When an image was built, from its config blob (`created`). For multi-arch indexes the linux/amd64
+   * (else first) manifest is used. Three small requests; callers cache the result.
+   */
+  async getCreated(ref: ImageRef, tag = ref.tag): Promise<string | null> {
+    const get = async (path: string, accept: string) => {
+      const res = await this.request(ref, `${this.base(ref)}/${path}`, { headers: { Accept: accept } });
+      if (!res.ok) throw new RegistryError(`Registry returned ${res.status}`, res.status);
+      return (await res.json()) as any;
+    };
+    let manifest = await get(`manifests/${encodeURIComponent(tag)}`, MANIFEST_ACCEPT);
+    if (Array.isArray(manifest.manifests)) {
+      const pick = manifest.manifests.find((m: any) => m.platform?.os === "linux" && m.platform?.architecture === "amd64") ?? manifest.manifests[0];
+      if (!pick?.digest) return null;
+      manifest = await get(`manifests/${pick.digest}`, MANIFEST_ACCEPT);
+    }
+    const cfg = manifest.config?.digest;
+    if (!cfg) return null;
+    const blob = await get(`blobs/${cfg}`, "application/json");
+    return typeof blob.created === "string" ? blob.created : null;
+  }
+
   /** All tags of a repository, following `Link` pagination. Capped to keep huge repos cheap. */
   async listTags(ref: ImageRef, maxPages = 30): Promise<string[]> {
     const tags: string[] = [];

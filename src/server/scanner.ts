@@ -1,6 +1,7 @@
 import { createScan, finishScan, housekeeping, latestScan, listHosts } from "./db.js";
 import { discover } from "./docker/discovery.js";
 import { UpdateChecker, mapLimit } from "./updates.js";
+import { enrichScan } from "./intel.js";
 import { getHostById, getSettings } from "./settings.js";
 import { isAgentOnline } from "./agent/hub.js";
 import { config } from "./config.js";
@@ -27,6 +28,8 @@ export function scan(hostId: number): Promise<ScanResult | null> {
       const checker = new UpdateChecker();
       const updates = await mapLimit(containers, 4, (c) => checker.check(c));
       const result = containers.map((c, i) => ({ ...c, update: updates[i]! }));
+      // Release dates, security advisories and release groups; best effort, never fails the scan.
+      await enrichScan(result).catch((e) => log.warn("Could not add release dates and advisories to the scan", e));
       const before = new Set((latestScan(hostId)?.containers ?? []).filter((c) => c.update.status === "update").map((c) => `${c.name}@${c.update.targetTag}`));
       finishScan(id, hostId, result);
       const fresh = result.filter((c) => c.update.status === "update" && !before.has(`${c.name}@${c.update.targetTag}`));

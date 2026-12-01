@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, Layers, ListFilter, Play, RefreshCw, Search, Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, Boxes, Database, FolderGit2, KeyRound, Layers, Link2, ListFilter, Play, RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Sprout } from "lucide-react";
 import { VersionPicker } from "../VersionPicker";
 import { StackPlanner } from "../StackPlanner";
 
@@ -26,7 +26,41 @@ const KIND_TONE = { digest: "info", patch: "ok", minor: "warn", major: "bad" } a
 const UPDATE_LABEL = { digest: "new build", patch: "patch", minor: "minor" } as const;
 
 /** Shows the update (same line) and the upgrade (new major) as two separate, clearly named options. */
-function ChangesCell({ c }: { c: ScanContainer }) {
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, moderate: 2, medium: 2, low: 1 };
+
+/** Security advisories, brand-new releases and release groups, as small chips under the versions. */
+function ChangeFacts({ c, maturityDays }: { c: ScanContainer; maturityDays: number }) {
+  const u = c.update;
+  const sec = u.security;
+  const ageDays = u.targetPublishedAt ? (Date.now() - Date.parse(u.targetPublishedAt)) / 86400_000 : null;
+  const fresh = hasUpdate(c) && ageDays !== null && ageDays < maturityDays && !sec?.fixedByUpdate;
+  const worst = sec ? sec.advisories.reduce((w, a) => ((SEVERITY_RANK[a.severity] ?? 0) > (SEVERITY_RANK[w] ?? 0) ? a.severity : w), "low") : null;
+  if (!sec && !fresh && !c.releaseGroup?.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+      {sec && (
+        <span className={cx("inline-flex items-center gap-1 rounded px-1.5 py-0.5", sec.fixedByUpdate || sec.fixedByUpgrade ? "bg-bad/10 text-bad" : "bg-warn/10 text-warn")}
+          title={sec.advisories.map((a) => `${a.id} (${a.severity}): ${a.summary}`).join("\n")}>
+          {sec.fixedByUpdate ? <ShieldCheck className="size-3.5" /> : <ShieldAlert className="size-3.5" />}
+          {sec.advisories.length} advisor{sec.advisories.length > 1 ? "ies" : "y"} ({worst}){" "}
+          {sec.fixedByUpdate ? "fixed by this update" : sec.fixedByUpgrade ? "fixed by the upgrade" : "not fixed yet"}
+        </span>
+      )}
+      {fresh && (
+        <span className="inline-flex items-center gap-1 rounded bg-panel-2 px-1.5 py-0.5 text-muted" title={`Released ${new Date(u.targetPublishedAt!).toLocaleString()}. Automatic updates wait ${maturityDays} days so early bugs can surface first.`}>
+          <Sprout className="size-3.5" /> new release · {ageDays! < 1 ? "today" : `${Math.floor(ageDays!)}d old`}
+        </span>
+      )}
+      {c.releaseGroup?.length ? (
+        <span className="inline-flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-accent" title="Same publisher and version: these ship together and are updated together.">
+          <Link2 className="size-3.5" /> moves with {c.releaseGroup.join(", ")}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function ChangesCell({ c, maturityDays }: { c: ScanContainer; maturityDays: number }) {
   const u = c.update;
   if (u.status === "untracked") return <span className="text-sm text-muted" title={u.note}>{u.note ?? "Untracked"}</span>;
   if (u.status === "error") return <span className="text-sm text-bad" title={u.error}>Check failed</span>;
@@ -51,6 +85,7 @@ function ChangesCell({ c }: { c: ScanContainer }) {
           <Badge tone="bad">major</Badge>
         </div>
       )}
+      <ChangeFacts c={c} maturityDays={maturityDays} />
     </div>
   );
 }
@@ -111,12 +146,16 @@ function HostDashboard({ hostId }: { hostId: number }) {
   const [picker, setPicker] = useState<ScanContainer | null>(null);
   const [stackFor, setStackFor] = useState<string | null>(null);
   const [keySet, setKeySet] = useState(true);
+  const [maturityDays, setMaturityDays] = useState(3);
   const nav = useNavigate();
 
   const load = useCallback(() => api.scan(hostId).then(setData).catch((e) => setErr(e.message)), [hostId]);
   useEffect(() => {
     void load();
-    api.settings().then((s) => setKeySet(s.geminiKeySet)).catch(() => {});
+    api.settings().then((s) => {
+      setKeySet(s.geminiKeySet);
+      setMaturityDays(s.maturityDays ?? 3);
+    }).catch(() => {});
   }, [load]);
   useEffect(() => {
     if (!data?.scanning) return;
@@ -165,6 +204,8 @@ function HostDashboard({ hostId }: { hostId: number }) {
   }
 
   async function plan(c: ScanContainer, to?: string) {
+    // Services that ship together are planned together, with their siblings moving to the same version.
+    if (c.releaseGroup?.length && c.project) return setStackFor(c.project);
     setPlanning(`${c.name}@${to ?? ""}`);
     setErr("");
     try {
@@ -294,7 +335,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
                         </div>
                         <div className="truncate pl-4 font-mono text-xs text-muted" title={c.image}>{c.repository}:<span className="text-fg/80">{c.tag}</span></div>
                       </div>
-                      <div className="min-w-0 pl-4 md:pl-0"><ChangesCell c={c} /></div>
+                      <div className="min-w-0 pl-4 md:pl-0"><ChangesCell c={c} maturityDays={maturityDays} /></div>
                       <div className="pl-4 md:pl-0">{(hasUpdate(c) || c.update.status === "untracked") && <RiskBadge risk={r.risk} estimate={r.estimate} />}</div>
                       <div className="flex flex-wrap justify-end gap-1.5 pl-4 md:col-span-3 md:pl-0 xl:col-span-1">
                         <ChangeButtons c={c} busy={planning} onPlan={plan} />

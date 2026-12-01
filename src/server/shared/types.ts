@@ -41,6 +41,20 @@ export interface ContainerInfo {
   ociVersion?: string;
   /** org.opencontainers.image.documentation, if the image declares it. */
   ociDocs?: string;
+  /**
+   * Other containers of the same stack from the same publisher on the same version (e.g. an app and its
+   * worker). They ship together, so they should be updated together.
+   */
+  releaseGroup?: string[];
+}
+
+export interface SecurityAdvisory {
+  /** CVE id when there is one, else the GHSA id. */
+  id: string;
+  summary: string;
+  severity: "low" | "medium" | "moderate" | "high" | "critical" | string;
+  url: string;
+  patched?: string;
 }
 
 export type UpdateKind = "digest" | "patch" | "minor" | "major";
@@ -63,6 +77,10 @@ export interface UpdateInfo {
   error?: string;
   /** Rough pre-plan risk used for dashboard badges before an LLM plan exists. */
   heuristicRisk: Risk | "untracked";
+  /** When the version the update moves to was published (for the "new release" wait). */
+  targetPublishedAt?: string;
+  /** Published security advisories that affect the running version. */
+  security?: { advisories: SecurityAdvisory[]; fixedByUpdate: boolean; fixedByUpgrade: boolean };
 }
 
 export type Risk = "safe" | "needs_backup" | "manual_steps" | "blocked";
@@ -315,6 +333,8 @@ export interface PublicSettings {
   failureTimeoutMinutes: number;
   aiMode: "economy" | "balanced" | "thorough";
   currency: string;
+  /** Releases younger than this are shown but not applied automatically (unless they fix a vulnerability). */
+  maturityDays: number;
 }
 
 export interface AccountInfo {

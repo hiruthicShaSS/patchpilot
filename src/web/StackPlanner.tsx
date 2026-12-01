@@ -36,6 +36,19 @@ export function StackPlanner({ hostId, project, containers, onClose }: { hostId:
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
+  /** Choosing a version for one member of a release group moves its siblings to the same tag when they have it. */
+  function choose(c: ScanContainer, value: string) {
+    const next = { ...picked, [c.name]: value };
+    const tag = value.includes(":") ? value.slice(value.indexOf(":") + 1) : null;
+    for (const sib of c.releaseGroup ?? []) {
+      const s = rows.find((r) => r.name === sib);
+      if (!s) continue;
+      const opt = optionsFor(s).find((o) => (tag ? o.value.endsWith(`:${tag}`) : o.value === "skip"));
+      if (opt) next[s.name] = opt.value;
+    }
+    setPicked(next);
+  }
+
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", h);
@@ -92,9 +105,10 @@ export function StackPlanner({ hostId, project, containers, onClose }: { hostId:
                       {isDb(c) && <Database className="size-3.5 text-muted" aria-label="database" />}
                     </div>
                     <div className="truncate font-mono text-xs text-muted">{c.repository}:{c.tag}</div>
+                    {c.releaseGroup?.length ? <div className="text-xs text-accent">ships with {c.releaseGroup.join(", ")}; they move together</div> : null}
                   </div>
                   <select className="h-9 w-72 max-w-full rounded-lg border border-line bg-panel-2 px-2 text-sm outline-none focus:border-accent"
-                    value={v} onChange={(e) => setPicked({ ...picked, [c.name]: e.target.value })}>
+                    value={v} onChange={(e) => choose(c, e.target.value)}>
                     {optionsFor(c).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </div>

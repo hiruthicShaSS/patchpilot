@@ -116,6 +116,17 @@ export function getResearch(image: string, from: string, to: string, maxAgeHours
   if (Date.now() - Date.parse(r.fetched_at) > maxAgeHours * 3600_000) return null;
   return j(r.evidence, []);
 }
+/** Small JSON cache (tag dates, advisories) in the research table; removed by housekeeping after 30 days. */
+export function getCached<T>(cacheKey: string, maxAgeHours: number): T | null {
+  const r = db.prepare("SELECT evidence, fetched_at FROM research_cache WHERE image = ? AND from_tag = '' AND to_tag = ''").get(cacheKey) as any;
+  if (!r || Date.now() - Date.parse(r.fetched_at) > maxAgeHours * 3600_000) return null;
+  return j(r.evidence, null);
+}
+export function putCached(cacheKey: string, value: unknown) {
+  db.prepare(`INSERT INTO research_cache (image, from_tag, to_tag, evidence, fetched_at) VALUES (?, '', '', ?, ?)
+    ON CONFLICT(image, from_tag, to_tag) DO UPDATE SET evidence = excluded.evidence, fetched_at = excluded.fetched_at`).run(cacheKey, JSON.stringify(value), now());
+}
+
 export function putResearch(image: string, from: string, to: string, ev: EvidenceSource[]) {
   db.prepare(`INSERT INTO research_cache (image, from_tag, to_tag, evidence, fetched_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(image, from_tag, to_tag) DO UPDATE SET evidence = excluded.evidence, fetched_at = excluded.fetched_at`)
