@@ -16,11 +16,15 @@ import { HostsPage } from "./pages/Hosts";
 export function Logo({ small }: { small?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <svg viewBox="0 0 32 32" className="size-7 shrink-0" aria-hidden>
-        <rect width="32" height="32" rx="8" className="fill-accent" />
-        <path d="M9 17l5 5 9-11" className="stroke-accent-fg" strokeWidth="3.2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      <svg viewBox="0 0 64 64" className="size-7 shrink-0" aria-hidden>
+        <defs>
+          <linearGradient id="pp-logo-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#6C6CF0" /><stop offset="1" stopColor="#4B3FD1" /></linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="15" fill="url(#pp-logo-g)" />
+        <path d="M21 47.5v-31h11.5a10.5 10.5 0 0 1 0 21H28" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <path d="M30 42.5l7.5 7.5 13-15" stroke="#3CCF8E" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
       </svg>
-      {!small && <span className="text-[15px] font-semibold tracking-tight">PatchPilot</span>}
+      {!small && <span className="text-[15px] font-semibold tracking-tight">Patch<span className="text-accent">Pilot</span></span>}
     </div>
   );
 }
