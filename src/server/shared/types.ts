@@ -189,6 +189,8 @@ export interface PlanTargetInfo {
   fromTag: string;
   toTag: string;
   kind: UpdateKind | null;
+  /** Required intermediate versions, oldest first (the app can't skip them). */
+  via?: string[];
 }
 
 /** One service in a plan, described in plain terms. */

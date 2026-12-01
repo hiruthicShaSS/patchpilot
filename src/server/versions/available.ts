@@ -7,7 +7,7 @@ const client = new RegistryClient();
 const cache = new Map<string, { at: number; tags: Promise<string[]> }>();
 const TTL = 10 * 60_000;
 
-async function tagsFor(image: string): Promise<string[]> {
+export async function tagsFor(image: string): Promise<string[]> {
   const ref = parseImageRef(image);
   const key = `${ref.registry}/${ref.repository}`;
   const hit = cache.get(key);

@@ -19,7 +19,9 @@ RISK LEVELS:
 - safe: digest/patch update, no applicable breaking changes, no stateful data at risk.
 - needs_backup: stateful container or minor/major app update; automatic with backups.
 - manual_steps: migrations, exec steps, DB major upgrades, or applicable breaking changes that need config changes.
-- blocked: the evidence says this upgrade path is unsupported (e.g. must pass through an intermediate version), or required information is impossible to obtain. Explain in riskReason.
+- blocked: the evidence says this upgrade is unsupported and no REQUIRED STOPS are given for it, or required information is impossible to obtain. Explain in riskReason.
+
+REQUIRED STOPS: when an upgrade lists "requiredStops", the application cannot skip versions. Upgrade through each stop in order: for every stop, edit_compose to that tag, pull, recreate, then wait_healthy (long enough for its migrations) before the next stop. Back up stateful services before each stop. Never jump straight to the final version.
 
 KNOWN TRAPS (check these against SETUP):
 - Health checks (verify_http) run INSIDE the target container's network namespace: use http://localhost:<container port>, never a host-published port.
@@ -46,6 +48,8 @@ const REVIEWER_RULES = `REVIEW MODE (when the task says REVIEW): act as a senior
 
 verdict: "ok" if no high/medium issues; "revise" if the plan should be rewritten to fix issues; "downgrade" if the plan is acceptable only with a higher risk level. suggestedRisk is the risk level you believe is right.`;
 
+const stops = (t: { path?: { via: string[]; why: string } }) => (t.path?.via.length ? { requiredStops: t.path.via, requiredStopsReason: t.path.why } : {});
+
 export function describeSetup(ctx: PlanContext): string {
   const fmt = (c: ContainerInfo) => ({
     name: c.name,
@@ -68,8 +72,8 @@ export function describeSetup(ctx: PlanContext): string {
   return JSON.stringify(
     {
       ...(targets.length > 1
-        ? { targets: targets.map((t) => ({ ...fmt(t.container), upgrade: { from: t.fromTag, to: t.toTag, kind: t.updateKind } })) }
-        : { target: fmt(c), upgrade: { from: ctx.fromTag, to: ctx.toTag, kind: ctx.updateKind } }),
+        ? { targets: targets.map((t) => ({ ...fmt(t.container), upgrade: { from: t.fromTag, to: t.toTag, kind: t.updateKind, ...stops(t) } })) }
+        : { target: fmt(c), upgrade: { from: ctx.fromTag, to: ctx.toTag, kind: ctx.updateKind, ...stops(targets[0]!) } }),
       composeProject: c.project ?? "(not a compose container)",
       composeWorkingDir: c.workingDir,
       composeFiles: c.configFiles,

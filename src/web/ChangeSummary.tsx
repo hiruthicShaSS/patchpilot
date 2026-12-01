@@ -14,6 +14,8 @@ function sentence(c: PlanChange, done: boolean): string {
   return `${name}: ${done ? "updated" : "update"} ${c.fromTag} → ${c.toTag} (${c.kind ? WHAT[c.kind] : "update"}, same major).`;
 }
 
+const via = (c: PlanChange) => (c.via?.length ? ` Goes through ${c.via.join(" → ")} first: the app can't skip these versions.` : "");
+
 /**
  * Plain-words description of a plan: what it changes per service, and what it does NOT include (a newer
  * major), with a one-click way to plan that next. Used before approval and after the run.
@@ -45,7 +47,7 @@ export function ChangeSummary({ changes, hostId, done }: { changes?: PlanChange[
         {changes.map((c) => (
           <li key={c.containerName} className="flex flex-wrap items-center gap-2">
             <Badge tone={c.upgrade ? "bad" : "info"}>{c.upgrade ? "upgrade" : "update"}</Badge>
-            <span>{sentence(c, Boolean(done))}</span>
+            <span>{sentence(c, Boolean(done))}{via(c)}</span>
           </li>
         ))}
       </ul>

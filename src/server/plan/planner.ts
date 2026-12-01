@@ -12,7 +12,8 @@ import { guardPlan, maxRisk, targetsOf, type PlanContext, type PlanTarget } from
 import { getApiKey, getSettings } from "../settings.js";
 import { getHostRecord } from "../db.js";
 import { learn, relevantMemories, rememberAnswers } from "../memory.js";
-import { validateTarget } from "../versions/available.js";
+import { tagsFor, validateTarget } from "../versions/available.js";
+import { upgradePath } from "../versions/path.js";
 import { log } from "../log.js";
 
 const researcher = new Researcher();
@@ -28,6 +29,17 @@ export function findContainer(hostId: number, name: string): { container: Contai
   return { container, stack };
 }
 
+/** Required stops between two versions of an image (none for most images). */
+async function stopsFor(c: ContainerInfo, from: string, to: string): Promise<PlanTarget["path"]> {
+  if (from === to) return undefined;
+  try {
+    return (await upgradePath(c.repository, from, to, await tagsFor(c.image))) ?? undefined;
+  } catch (e) {
+    log.warn(`Could not work out the upgrade path of ${c.name}`, e);
+    return undefined;
+  }
+}
+
 /** Start planning an update. Returns immediately; the plan record is filled in the background. */
 export async function startPlan(hostId: number, containerName: string, toTag?: string, force = false): Promise<PlanRecord> {
   const found = findContainer(hostId, containerName);
@@ -41,7 +53,9 @@ export async function startPlan(hostId: number, containerName: string, toTag?: s
     const cached = latestPlanFor(hostId, containerName, target);
     if (cached && cached.scope !== "stack" && cached.fromTag === container.tag && cached.status !== "approved") return cached;
   }
-  const ctx: Omit<PlanContext, "evidence"> = { container, stack, fromTag: container.tag, toTag: target, updateKind };
+  const path = await stopsFor(container, container.tag, target);
+  const ctx: Omit<PlanContext, "evidence"> = { container, stack, fromTag: container.tag, toTag: target, updateKind,
+    ...(path ? { targets: [{ container, fromTag: container.tag, toTag: target, updateKind, path }] } : {}) };
   const id = createPlan({ hostId, containerName, project: container.project, service: container.service, fromTag: container.tag, toTag: target, context: ctx });
   void runPlanning(id);
   return getPlan(id)!;
@@ -65,7 +79,7 @@ export async function startStackPlan(hostId: number, project: string, selections
     if (!c) throw new Error(`${p.container} is not part of ${project}.`);
     const to = p.toTag ?? c.update.targetTag;
     if (!to) throw new Error(`${c.name} has no known update; pick a version.`);
-    targets.push({ container: c, fromTag: c.tag, toTag: to, updateKind: await validateTarget(c, to) });
+    targets.push({ container: c, fromTag: c.tag, toTag: to, updateKind: await validateTarget(c, to), path: await stopsFor(c, c.tag, to) });
   }
   if (targets.length === 1) return startPlan(hostId, targets[0]!.container.name, targets[0]!.toTag, force);
   // Plan dependencies (databases, caches) first so the model sees them in a sensible order.
@@ -78,7 +92,7 @@ export async function startStackPlan(hostId: number, project: string, selections
     const cached = latestPlanFor(hostId, project, sig((t) => t.toTag));
     if (cached && cached.scope === "stack" && cached.fromTag === sig((t) => t.fromTag) && cached.status !== "approved") return cached;
   }
-  const info: PlanTargetInfo[] = targets.map((t) => ({ containerName: t.container.name, service: t.container.service, repository: t.container.repository, fromTag: t.fromTag, toTag: t.toTag, kind: t.updateKind }));
+  const info: PlanTargetInfo[] = targets.map((t) => ({ containerName: t.container.name, service: t.container.service, repository: t.container.repository, fromTag: t.fromTag, toTag: t.toTag, kind: t.updateKind, via: t.path?.via }));
   const id = createPlan({ hostId, containerName: project, project, fromTag: sig((t) => t.fromTag), toTag: sig((t) => t.toTag), context: ctx, scope: "stack", targets: info });
   void runPlanning(id);
   return getPlan(id)!;
@@ -119,6 +133,8 @@ async function gatherEvidence(base: Omit<PlanContext, "evidence">, opts: { force
   const out: EvidenceSource[] = [];
   for (const t of targets) {
     const ev = await researcher.gather(t.container, t.fromTag, t.toTag, { force: opts.force, search: opts.search ? { ...opts.search, major: t.updateKind === "major" } : undefined });
+    if (t.path) ev.unshift({ kind: "upgrade_guide", title: `Required upgrade path for ${t.container.repository}`, url: t.path.source,
+      text: `${t.path.why} PatchPilot found these required stops in the registry: ${[t.fromTag, ...t.path.via, t.toTag].join(" -> ")}.`, fetchedAt: new Date().toISOString() });
     let used = 0;
     for (const e of ev) {
       if (used + e.text.length > budget && e.kind !== "note") continue;
@@ -268,7 +284,7 @@ export function planChanges(rec: PlanRecord): PlanChange[] {
   const ctx = getPlanInternals(rec.id)?.context as Omit<PlanContext, "evidence"> | undefined;
   const targets: PlanTargetInfo[] = rec.scope === "stack" && rec.targets?.length
     ? rec.targets
-    : [{ containerName: rec.containerName, service: rec.service, repository: ctx?.container.repository ?? rec.containerName, fromTag: rec.fromTag, toTag: rec.toTag, kind: ctx?.updateKind ?? null }];
+    : [{ containerName: rec.containerName, service: rec.service, repository: ctx?.container.repository ?? rec.containerName, fromTag: rec.fromTag, toTag: rec.toTag, kind: ctx?.updateKind ?? null, via: ctx?.targets?.[0]?.path?.via }];
   const scan = latestScan(rec.hostId);
   return targets.map((t) => {
     const now = scan?.containers.find((c) => c.name === t.containerName);

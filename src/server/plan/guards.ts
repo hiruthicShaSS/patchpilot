@@ -17,6 +17,8 @@ export interface PlanTarget {
   fromTag: string;
   toTag: string;
   updateKind: UpdateKind | null;
+  /** Required stops between fromTag and toTag (see versions/path.ts). */
+  path?: { via: string[]; why: string; source: string };
 }
 
 export interface PlanContext {
@@ -168,6 +170,76 @@ export function citationVerified(cite: { url: string; excerpt: string }, evidenc
   });
 }
 
+const tagOf = (image?: string) => (image ? image.slice(image.lastIndexOf(":") + 1) : null);
+
+/**
+ * A target with required stops must visit each one in order, and every stage must be backed up (for
+ * stateful services), pulled, recreated and health-checked before the next. If the plan already has the
+ * stages in order, missing pieces are filled in; otherwise the target's stages are rebuilt
+ * deterministically, keeping the model's other steps (env changes, checks, commands).
+ */
+function enforceStops(plan: UpgradePlan, t: PlanTarget, tid: (base: string, c: ContainerInfo) => string, fixed: (m: string, id?: string) => void) {
+  const tc = t.container;
+  const via = t.path!.via;
+  const hops = [...via, t.toTag];
+  const name = tc.service ?? tc.name;
+  const isT = (s: PlanStep) => s.container === tc.name;
+  const isImageEdit = (s: PlanStep) => isT(s) && s.type === "edit_compose" && !!s.image;
+  const wait = (i: number): PlanStep => ({ id: tid(`g_stop${i + 1}_wait`, tc), type: "wait_healthy", service: tc.service, container: tc.name,
+    timeoutSec: Math.max(plan.healthCheck?.timeoutSec ?? 120, 300), title: `Wait for ${name} to finish starting on ${hops[i]}`,
+    why: "Each stage must be healthy (and done migrating) before the next one starts.", verify: DEFAULT_VERIFY.wait_healthy!, insertedByGuard: true });
+  const stage = (i: number): PlanStep[] => [
+    ...(tc.stateful.kind ? backupStepsFor(tc, `g_stop${i + 1}_bk_${tc.name}_`) : []),
+    { id: tid(`g_stop${i + 1}_edit`, tc), type: "edit_compose", service: tc.service, container: tc.name, image: withTag(tc.image, hops[i]!),
+      title: i < via.length ? `Set ${name} to ${hops[i]} (required stop)` : `Set ${name} to ${hops[i]}`,
+      why: i < via.length ? t.path!.why : "The upgrade itself.", verify: DEFAULT_VERIFY.edit_compose!, insertedByGuard: true },
+    { id: tid(`g_stop${i + 1}_pull`, tc), type: "pull", service: tc.service, container: tc.name, title: `Pull ${tc.repository}:${hops[i]}`,
+      why: "Download before stopping anything.", verify: DEFAULT_VERIFY.pull!, insertedByGuard: true },
+    { id: tid(`g_stop${i + 1}_recreate`, tc), type: "recreate", service: tc.service, container: tc.name, title: `Recreate ${name} on ${hops[i]}`,
+      why: "Start this stage's version.", verify: DEFAULT_VERIFY.recreate!, insertedByGuard: true },
+    wait(i),
+  ];
+
+  const edits = plan.steps.filter(isImageEdit).map((s) => tagOf(s.image));
+  if (edits.length === hops.length && edits.every((x, i) => x === hops[i])) {
+    // Stages are there in order: make sure each one is complete.
+    for (let i = 0; i < hops.length; i++) {
+      const editAt = plan.steps.findIndex((s) => isImageEdit(s) && tagOf(s.image) === hops[i]);
+      const nextAt = (() => { const n = plan.steps.findIndex((s, k) => k > editAt && isImageEdit(s)); return n < 0 ? plan.steps.length : n; })();
+      const seg = plan.steps.slice(editAt + 1, nextAt);
+      const add: PlanStep[] = [];
+      const st = stage(i).slice(-3); // pull, recreate, wait
+      if (!seg.some((s) => isT(s) && s.type === "pull")) add.push(st[0]!);
+      if (!seg.some((s) => isT(s) && s.type === "recreate")) add.push(st[1]!);
+      if (!seg.some((s) => isT(s) && (s.type === "wait_healthy" || s.type === "verify_http"))) add.push(st[2]!);
+      if (add.length) {
+        plan.steps.splice(nextAt, 0, ...add);
+        fixed(`Completed stage ${i + 1} (${hops[i]}) of ${name}: ${add.map((s) => s.type).join(", ")}.`, add[0]!.id);
+      }
+      // Later stages of a stateful service need their own backup, so each stage has a restore point.
+      if (i > 0 && tc.stateful.kind) {
+        const prevEdit = plan.steps.findIndex((s) => isImageEdit(s) && tagOf(s.image) === hops[i - 1]);
+        const thisEdit = plan.steps.findIndex((s) => isImageEdit(s) && tagOf(s.image) === hops[i]);
+        const between = plan.steps.slice(prevEdit + 1, thisEdit);
+        if (!between.some((s) => isT(s) && s.type === "backup" && s.backupKind === "volume")) {
+          const bk = backupStepsFor(tc, `g_stop${i + 1}_bk_${tc.name}_`);
+          plan.steps.splice(thisEdit, 0, ...bk);
+          if (bk.length) fixed(`Backed up ${name} again before stage ${i + 1} (${hops[i]}).`, bk[0]!.id);
+        }
+      }
+    }
+    return;
+  }
+  // The plan skipped or reordered the required stops: rebuild this target's stages.
+  const core = (s: PlanStep) => isT(s) && (s.type === "pull" || s.type === "recreate" || s.type === "wait_healthy" || (isImageEdit(s) && !s.envSet?.length && !s.volumeSwap));
+  for (const s of plan.steps) if (isImageEdit(s) && (s.envSet?.length || s.volumeSwap)) delete s.image; // keep env/volume changes, images come from the stages
+  let at = plan.steps.findIndex(core);
+  plan.steps = plan.steps.filter((s) => !core(s));
+  if (at < 0 || at > plan.steps.length) at = plan.steps.length;
+  plan.steps.splice(at, 0, ...hops.flatMap((_, i) => stage(i)));
+  fixed(`${name} cannot skip versions: ${t.path!.why} Rebuilt its upgrade as ${hops.length} stages (${[t.fromTag, ...hops].join(" → ")}), each backed up and health-checked.`);
+}
+
 export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
   const plan: UpgradePlan = structuredClone(input);
   const issues: GuardIssue[] = [];
@@ -252,7 +324,8 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
           if (repoOf(s.image) !== repoOf(target.image)) err(`edit_compose would switch ${target.service} to a different image (${s.image}).`, s.id);
           const isRollback = plan.rollback.includes(s);
           const tt = targetFor(target.name);
-          const want = tt ? withTag(target.image, isRollback ? tt.fromTag : tt.toTag) : s.image;
+          const hop = isRollback ? undefined : tt?.path?.via.find((v) => s.image === withTag(target.image, v) || s.image!.endsWith(`:${v}`));
+          const want = tt ? withTag(target.image, isRollback ? tt.fromTag : hop ?? tt.toTag) : s.image;
           if (tt && s.image !== want) {
             fixed(`Image reference normalised to ${want}.`, s.id);
             s.image = want;
@@ -288,6 +361,9 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
         break;
     }
   }
+
+  // 3b. Required upgrade stops: each stop is its own stage (backup, edit, pull, recreate, health check).
+  for (const t of targets) if (t.path?.via.length) enforceStops(plan, t, tid, fixed);
 
   // 4. Required structure: every target service must actually be updated, pulled, recreated and checked.
   for (const t of targets) {
@@ -417,8 +493,8 @@ export function guardPlan(input: UpgradePlan, ctx: PlanContext): GuardResult {
     fixed("HTTP health check had no URL; using container health instead.");
   }
 
-  // 10. Size limit.
-  const maxSteps = 40 + 15 * (targets.length - 1);
+  // 10. Size limit (each required stop is a stage of its own).
+  const maxSteps = 40 + 15 * (targets.length - 1) + 7 * targets.reduce((n, t) => n + (t.path?.via.length ?? 0), 0);
   if (plan.steps.length > maxSteps) err(`Plan has more than ${maxSteps} steps; refusing to run something that large automatically.`);
 
   plan.targetTag = multi ? targets.map((t) => `${t.container.service ?? t.container.name}:${t.toTag}`).join(", ") : ctx.toTag;
