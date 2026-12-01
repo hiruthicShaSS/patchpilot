@@ -1,5 +1,5 @@
 import type {
-  ContainerInfo, GuardIssue, HostInfo, MeResponse, MemoryEntry, PlanRecord, PublicSettings, RunEvent, RunLogLine, RunRecord, ScanResult, UpdateInfo,
+  ContainerInfo, GuardIssue, HostInfo, MeResponse, MemoryEntry, PlanChange, PlanRecord, PublicSettings, RunEvent, RunLogLine, RunRecord, ScanResult, UpdateInfo,
 } from "../server/shared/types";
 
 export type { ContainerInfo, PlanRecord, RunRecord, RunLogLine, RunEvent, PublicSettings, GuardIssue, HostInfo, MeResponse, MemoryEntry };
@@ -27,6 +27,8 @@ export type HostCreated = { host: HostInfo; token?: string; install?: { docker: 
 export type ScanContainer = ContainerInfo & {
   update: UpdateInfo;
   plan?: { id: number; status: PlanRecord["status"]; risk?: string; toTag: string; plannedAt?: string };
+  /** An existing plan for the new-major upgrade, if any. */
+  upgradePlan?: { id: number; status: PlanRecord["status"]; risk?: string; toTag: string; plannedAt?: string };
 };
 export interface ScanResponse {
   host: HostInfo;
@@ -36,8 +38,8 @@ export interface ScanResponse {
   stackPlans: Record<string, { id: number; status: string; risk?: string; plannedAt?: string; targets: number }>;
   scan: (Omit<ScanResult, "containers"> & { containers: ScanContainer[] }) | null;
 }
-export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number; aiUsage?: UsageSummary };
-export type RunDetail = RunRecord & { aiUsage?: { plan: UsageSummary; run: UsageSummary }; logs: RunLogLine[]; plan: { id: number; fromTag: string; toTag: string; risk?: string; summary?: string } | null };
+export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number; aiUsage?: UsageSummary; changes?: PlanChange[] };
+export type RunDetail = RunRecord & { changes?: PlanChange[]; aiUsage?: { plan: UsageSummary; run: UsageSummary }; logs: RunLogLine[]; plan: { id: number; fromTag: string; toTag: string; risk?: string; summary?: string } | null };
 export type StepPreview = { commands: string[]; diff?: string };
 
 export class ApiError extends Error {

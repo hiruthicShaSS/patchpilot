@@ -9,6 +9,7 @@ import type { PlanQuestion, PlanStep } from "../../server/shared/types";
 import { Badge, Button, Card, Code, Diff, Empty, Field, RiskBadge, STEP_ICON, STEP_LABEL, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { VersionPicker } from "../VersionPicker";
 import { AiCostBadge } from "../money";
+import { ChangeSummary } from "../ChangeSummary";
 
 const SOURCE_KIND: Record<string, { label: string; tone: "ok" | "info" | "accent" | "muted" | "warn" }> = {
   github_release: { label: "release", tone: "ok" },
@@ -239,6 +240,8 @@ export function PlanPage() {
           )}
         </div>
       </div>
+
+      {!p.planning && p.status !== "approved" && <ChangeSummary changes={p.changes} hostId={p.hostId} />}
 
       {!p.planning && p.status !== "approved" && (p.plannedAt || p.status === "error") && (
         <div className={cx("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 py-2.5 text-sm", stale ? "border-warn/40 bg-warn/5" : "border-line bg-panel")}>

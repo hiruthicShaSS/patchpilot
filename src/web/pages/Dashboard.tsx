@@ -9,7 +9,11 @@ import { api, type ScanContainer, type ScanResponse } from "../api";
 import { Badge, Button, Card, Empty, RiskBadge, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { useSession } from "../session";
 
-type Filter = "updates" | "all" | "untracked" | "current";
+type Filter = "updates" | "upgrades" | "all" | "untracked" | "current";
+
+/** Update = same version line (new build, patch, minor). Upgrade = a new major version. */
+const hasUpdate = (c: ScanContainer) => c.update.status === "update";
+const hasUpgrade = (c: ScanContainer) => Boolean(c.update.majorAvailable);
 
 function riskOf(c: ScanContainer): { risk: string; estimate: boolean } {
   if (c.update.status === "untracked" || c.update.status === "error") return { risk: "untracked", estimate: false };
@@ -19,49 +23,65 @@ function riskOf(c: ScanContainer): { risk: string; estimate: boolean } {
 
 const KIND_TONE = { digest: "info", patch: "ok", minor: "warn", major: "bad" } as const;
 
-function UpdateCell({ c }: { c: ScanContainer }) {
+const UPDATE_LABEL = { digest: "new build", patch: "patch", minor: "minor" } as const;
+
+/** Shows the update (same line) and the upgrade (new major) as two separate, clearly named options. */
+function ChangesCell({ c }: { c: ScanContainer }) {
   const u = c.update;
-  if (u.status === "up_to_date")
-    return (
-      <span className="text-sm text-muted">
-        Up to date
-        {u.majorAvailable && <span className="ml-2 text-xs" title="A newer major version exists. Open Versions to plan it when you're ready.">· major <code className="font-mono">{u.majorAvailable}</code> available</span>}
-      </span>
-    );
   if (u.status === "untracked") return <span className="text-sm text-muted" title={u.note}>{u.note ?? "Untracked"}</span>;
   if (u.status === "error") return <span className="text-sm text-bad" title={u.error}>Check failed</span>;
+  if (!hasUpdate(c) && !hasUpgrade(c)) return <span className="text-sm text-muted">Up to date</span>;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <ArrowRight className="size-3.5 text-muted" />
-      <code className="font-mono text-[13px] font-medium">{u.targetTag}</code>
-      {u.kind && <Badge tone={KIND_TONE[u.kind]}>{u.kind === "digest" ? "new build" : u.kind}</Badge>}
-      {u.kind === "digest" || Object.keys(u.candidates).length > 1 ? (
-        <span className="text-xs text-muted">
-          {Object.entries(u.candidates).filter(([, t]) => t !== u.targetTag).map(([k, t]) => `${k} ${t}`).join(" · ")}
-        </span>
-      ) : null}
+    <div className="space-y-1">
+      {hasUpdate(c) ? (
+        <div className="flex items-center gap-2 whitespace-nowrap text-sm" title="Same version line: bug and security fixes, low risk">
+          <span className="w-16 text-xs font-medium uppercase tracking-wide text-muted">Update</span>
+          <ArrowRight className="size-3.5 text-muted" />
+          <code className="font-mono text-[13px] font-medium">{u.targetTag}</code>
+          {u.kind && u.kind !== "major" && <Badge tone={u.kind === "minor" ? "warn" : u.kind === "patch" ? "ok" : "info"}>{UPDATE_LABEL[u.kind]}</Badge>}
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 text-sm text-muted"><span className="w-16 text-xs font-medium uppercase tracking-wide">Update</span> latest {u.currentTag} build</div>
+      )}
+      {hasUpgrade(c) && (
+        <div className="flex items-center gap-2 whitespace-nowrap text-sm" title="New major version: may need migrations or a dump and restore">
+          <span className="w-16 text-xs font-medium uppercase tracking-wide text-muted">Upgrade</span>
+          <ArrowRight className="size-3.5 text-muted" />
+          <code className="font-mono text-[13px] font-medium">{u.majorAvailable}</code>
+          <Badge tone="bad">major</Badge>
+        </div>
+      )}
     </div>
   );
 }
 
-function PlanButton({ c, busy, onPlan }: { c: ScanContainer; busy: boolean; onPlan: (c: ScanContainer, to?: string) => void }) {
-  if (c.update.status !== "update") return null;
-  if (c.plan && c.plan.toTag === c.update.targetTag && c.plan.status !== "error") {
-    const label = c.plan.status === "draft" ? "Planning…" : c.plan.status === "needs_answers" ? "Answer questions" : c.plan.status === "approved" ? "View run" : "View plan";
-    return (
-      <Link to={`/plans/${c.plan.id}`}>
-        <Button size="sm" variant={c.plan.status === "needs_answers" ? "primary" : "secondary"} icon={c.plan.status === "draft" ? <Spinner /> : undefined}
-          title={c.plan.plannedAt ? `Cached plan from ${new Date(c.plan.plannedAt).toLocaleString()}. Open it to refresh.` : undefined}>
-          {label}
-          {c.plan.plannedAt && c.plan.status !== "draft" && <span className="text-xs font-normal text-muted">· {timeAgo(c.plan.plannedAt)}</span>}
-        </Button>
-      </Link>
-    );
-  }
+function PlanLink({ plan, label }: { plan: NonNullable<ScanContainer["plan"]>; label: string }) {
+  const text = plan.status === "draft" ? "Planning…" : plan.status === "needs_answers" ? "Answer questions" : plan.status === "approved" ? "View run" : label;
   return (
-    <Button size="sm" variant="secondary" loading={busy} icon={<Sparkles className="size-3.5" />} onClick={() => onPlan(c)}>
-      Plan update
-    </Button>
+    <Link to={`/plans/${plan.id}`}>
+      <Button size="sm" variant={plan.status === "needs_answers" ? "primary" : "secondary"} icon={plan.status === "draft" ? <Spinner /> : undefined}
+        title={plan.plannedAt ? `Cached plan from ${new Date(plan.plannedAt).toLocaleString()}. Open it to refresh.` : undefined}>
+        {text}
+        {plan.plannedAt && plan.status !== "draft" && <span className="text-xs font-normal text-muted">· {timeAgo(plan.plannedAt)}</span>}
+      </Button>
+    </Link>
+  );
+}
+
+/** One explicit button per option, so the target is never chosen silently. */
+function ChangeButtons({ c, busy, onPlan }: { c: ScanContainer; busy: string | null; onPlan: (c: ScanContainer, to: string) => void }) {
+  const u = c.update;
+  const live = (p?: ScanContainer["plan"]) => p && p.status !== "error";
+  return (
+    <>
+      {hasUpdate(c) && u.targetTag && (live(c.plan) && c.plan!.toTag === u.targetTag
+        ? <PlanLink plan={c.plan!} label="View update plan" />
+        : <Button size="sm" variant="secondary" loading={busy === `${c.name}@${u.targetTag}`} icon={<Sparkles className="size-3.5" />} onClick={() => onPlan(c, u.targetTag!)}>Update</Button>)}
+      {hasUpgrade(c) && u.majorAvailable && (live(c.upgradePlan)
+        ? <PlanLink plan={c.upgradePlan!} label="View upgrade plan" />
+        : <Button size="sm" variant="ghost" loading={busy === `${c.name}@${u.majorAvailable}`} onClick={() => onPlan(c, u.majorAvailable!)}
+            title={`Plan a move to ${u.majorAvailable} (new major version)`}>Upgrade to {u.majorAvailable}</Button>)}
+    </>
   );
 }
 
@@ -106,7 +126,8 @@ function HostDashboard({ hostId }: { hostId: number }) {
 
   const containers = data?.scan?.containers ?? [];
   const counts = useMemo(() => ({
-    updates: containers.filter((c) => c.update.status === "update").length,
+    updates: containers.filter(hasUpdate).length,
+    upgrades: containers.filter(hasUpgrade).length,
     attention: containers.filter((c) => c.update.status === "update" && ["manual_steps", "blocked"].includes(riskOf(c).risk)).length,
     current: containers.filter((c) => c.update.status === "up_to_date").length,
     untracked: containers.filter((c) => c.update.status === "untracked" || c.update.status === "error").length,
@@ -115,7 +136,8 @@ function HostDashboard({ hostId }: { hostId: number }) {
   const stacks = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = containers.filter((c) => {
-      if (filter === "updates" && c.update.status !== "update") return false;
+      if (filter === "updates" && !hasUpdate(c)) return false;
+      if (filter === "upgrades" && !hasUpgrade(c)) return false;
       if (filter === "untracked" && !(c.update.status === "untracked" || c.update.status === "error")) return false;
       if (filter === "current" && c.update.status !== "up_to_date") return false;
       if (needle && !`${c.name} ${c.image} ${c.project ?? ""}`.toLowerCase().includes(needle)) return false;
@@ -126,7 +148,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
       const k = c.project ?? STANDALONE;
       groups.set(k, [...(groups.get(k) ?? []), c]);
     }
-    const order = (cs: ScanContainer[]) => -cs.filter((c) => c.update.status === "update").length;
+    const order = (cs: ScanContainer[]) => -cs.filter((c) => hasUpdate(c) || hasUpgrade(c)).length;
     return [...groups.entries()].sort((a, b) => order(a[1]) - order(b[1]) || a[0].localeCompare(b[0]));
   }, [containers, filter, q]);
 
@@ -143,7 +165,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
   }
 
   async function plan(c: ScanContainer, to?: string) {
-    setPlanning(c.name);
+    setPlanning(`${c.name}@${to ?? ""}`);
     setErr("");
     try {
       const p = await api.createPlan(hostId, c.name, to);
@@ -200,8 +222,9 @@ function HostDashboard({ hostId }: { hostId: number }) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        {stat("Updates available", counts.updates, "text-accent", "updates")}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        {stat("Updates", counts.updates, "text-accent", "updates")}
+        {stat("Upgrades (new major)", counts.upgrades, counts.upgrades ? "text-warn" : "text-fg", "upgrades")}
         {stat("Need attention", counts.attention, counts.attention ? "text-bad" : "text-fg")}
         {stat("Up to date", counts.current, "text-ok", "current")}
         {stat("Untracked", counts.untracked, "text-muted", "untracked")}
@@ -213,7 +236,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
           <input className={cx(inputCls, "pl-9")} placeholder="Filter by name, image or stack" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <div className="flex rounded-lg border border-line bg-panel p-0.5 text-sm">
-          {(["updates", "all", "current", "untracked"] as Filter[]).map((f) => (
+          {(["updates", "upgrades", "all", "current", "untracked"] as Filter[]).map((f) => (
             <button key={f} onClick={() => setFilter(f)} className={cx("rounded-md px-3 py-1.5 capitalize", filter === f ? "bg-panel-2 font-medium" : "text-muted hover:text-fg")}>
               {f === "current" ? "Up to date" : f}
             </button>
@@ -226,7 +249,7 @@ function HostDashboard({ hostId }: { hostId: number }) {
       ) : !data.scan ? (
         <Card><Empty icon={<Boxes className="size-8" />} title={data.scanning ? "Scanning your Docker host…" : "No scan yet"}>PatchPilot lists every container, checks registries for newer images and estimates the risk.</Empty></Card>
       ) : stacks.length === 0 ? (
-        <Card><Empty icon={<Boxes className="size-8" />} title={filter === "updates" ? "Everything is up to date" : "Nothing matches"} /></Card>
+        <Card><Empty icon={<Boxes className="size-8" />} title={filter === "updates" ? "Everything is on its latest build" : filter === "upgrades" ? "No new major versions" : "Nothing matches"} /></Card>
       ) : (
         <div className="space-y-4">
           {stacks.map(([project, cs]) => (
@@ -244,18 +267,25 @@ function HostDashboard({ hostId }: { hostId: number }) {
                     </Button>
                   </Link>
                 ) : null}
-                {project !== STANDALONE && (data.scan?.containers ?? []).filter((c) => c.project === project && c.update.status === "update").length >= 2 && (
-                  <Button size="sm" variant={data.stackPlans?.[project] ? "ghost" : "secondary"} icon={<Layers className="size-3.5" />}
-                    onClick={() => setStackFor(project)} title="Plan every update in this stack together">
-                    {data.stackPlans?.[project] ? "New stack plan" : `Plan whole stack (${(data.scan?.containers ?? []).filter((c) => c.project === project && c.update.status === "update").length})`}
-                  </Button>
-                )}
+                {project !== STANDALONE && (() => {
+                  const inStack = (data.scan?.containers ?? []).filter((c) => c.project === project);
+                  const nUpd = inStack.filter(hasUpdate).length;
+                  const nUpg = inStack.filter(hasUpgrade).length;
+                  // A stack plan only makes sense when at least two services have something to change.
+                  if (inStack.filter((c) => hasUpdate(c) || hasUpgrade(c)).length < 2) return null;
+                  return (
+                    <Button size="sm" variant={data.stackPlans?.[project] ? "ghost" : "secondary"} icon={<Layers className="size-3.5" />}
+                      onClick={() => setStackFor(project)} title="Choose per service: update, upgrade or skip, in one plan">
+                      {data.stackPlans?.[project] ? "New stack plan" : `Plan stack (${[nUpd && `${nUpd} update${nUpd > 1 ? "s" : ""}`, nUpg && `${nUpg} upgrade${nUpg > 1 ? "s" : ""}`].filter(Boolean).join(" · ")})`}
+                    </Button>
+                  );
+                })()}
               </header>
               <div className="divide-y divide-line">
                 {cs.map((c) => {
                   const r = riskOf(c);
                   return (
-                    <div key={c.id} className="grid grid-cols-1 items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.4fr)_auto_auto]">
+                    <div key={c.id} className="grid grid-cols-1 items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto_auto]">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className={cx("size-2 shrink-0 rounded-full", c.state === "running" ? (c.health === "unhealthy" ? "bg-bad" : "bg-ok") : "bg-muted")} title={c.status} />
@@ -264,13 +294,13 @@ function HostDashboard({ hostId }: { hostId: number }) {
                         </div>
                         <div className="truncate pl-4 font-mono text-xs text-muted" title={c.image}>{c.repository}:<span className="text-fg/80">{c.tag}</span></div>
                       </div>
-                      <div className="min-w-0 pl-4 md:pl-0"><UpdateCell c={c} /></div>
-                      <div className="pl-4 md:pl-0">{(c.update.status === "update" || c.update.status === "untracked") && <RiskBadge risk={r.risk} estimate={r.estimate} />}</div>
-                      <div className="flex justify-end gap-1.5 pl-4 md:pl-0">
-                        <PlanButton c={c} busy={planning === c.name} onPlan={plan} />
+                      <div className="min-w-0 pl-4 md:pl-0"><ChangesCell c={c} /></div>
+                      <div className="pl-4 md:pl-0">{(hasUpdate(c) || c.update.status === "untracked") && <RiskBadge risk={r.risk} estimate={r.estimate} />}</div>
+                      <div className="flex flex-wrap justify-end gap-1.5 pl-4 md:col-span-3 md:pl-0 xl:col-span-1">
+                        <ChangeButtons c={c} busy={planning} onPlan={plan} />
                         {(c.update.status === "update" || c.update.status === "up_to_date") && (
                           <Button size="sm" variant="ghost" icon={<ListFilter className="size-3.5" />} title="See every available version and pick one" onClick={() => setPicker(c)}>
-                            <span className="max-lg:hidden">Versions</span>
+                            <span className="max-lg:hidden">All versions</span>
                           </Button>
                         )}
                       </div>

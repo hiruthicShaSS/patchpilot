@@ -1,16 +1,38 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Database, Layers, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Database, Layers, Sparkles, X } from "lucide-react";
 import { api, type ScanContainer } from "./api";
-import { Badge, Button, cx, inputCls } from "./ui";
+import { Badge, Button, cx } from "./ui";
 
-const KIND_TONE = { digest: "info", patch: "ok", minor: "warn", major: "bad" } as const;
+type Choice = { kind: "skip" } | { kind: "update" | "upgrade"; tag: string };
 
-/** Choose which services of a compose project to upgrade together, and to which version. */
+const isDb = (c: ScanContainer) => ["postgres", "mysql", "mariadb", "mongo"].includes(c.stateful.kind ?? "");
+
+/** Every option for one service, named plainly: stay on the version line (update) or move to a new major (upgrade). */
+function optionsFor(c: ScanContainer): Array<{ value: string; label: string; choice: Choice }> {
+  const u = c.update;
+  const out: Array<{ value: string; label: string; choice: Choice }> = [{ value: "skip", label: "Don't change", choice: { kind: "skip" } }];
+  const seen = new Set<string>();
+  const add = (kind: "update" | "upgrade", tag: string | undefined, what: string) => {
+    if (!tag || seen.has(tag)) return;
+    seen.add(tag);
+    out.push({ value: `${kind}:${tag}`, label: kind === "update" ? `Update → ${tag} (${what})` : `Upgrade → ${tag} (new major)`, choice: { kind, tag } });
+  };
+  if (u.status === "update" && u.targetTag) add("update", u.targetTag, u.kind === "digest" ? "new build" : u.kind ?? "update");
+  add("update", u.candidates.patch, "patch");
+  add("update", u.candidates.minor, "minor");
+  add("upgrade", u.majorAvailable ?? u.candidates.major, "major");
+  return out;
+}
+
+/** Plan several services of a compose project together, choosing per service what happens. */
 export function StackPlanner({ hostId, project, containers, onClose }: { hostId: number; project: string; containers: ScanContainer[]; onClose: () => void }) {
   const nav = useNavigate();
-  const upgradable = containers.filter((c) => c.update.status === "update");
-  const [picked, setPicked] = useState<Record<string, string | null>>(() => Object.fromEntries(upgradable.map((c) => [c.name, c.update.targetTag ?? null])));
+  const rows = containers.filter((c) => c.update.status === "update" || c.update.majorAvailable);
+  // Default: routine updates on, upgrades off (they're deliberate decisions).
+  const [picked, setPicked] = useState<Record<string, string>>(() =>
+    Object.fromEntries(rows.map((c) => [c.name, c.update.status === "update" && c.update.targetTag ? `update:${c.update.targetTag}` : "skip"])),
+  );
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -20,17 +42,20 @@ export function StackPlanner({ hostId, project, containers, onClose }: { hostId:
     return () => window.removeEventListener("keydown", h);
   }, [onClose]);
 
-  const selected = Object.entries(picked).filter(([, v]) => v);
-  const options = (c: ScanContainer) => {
-    const vals = [c.update.targetTag, ...Object.values(c.update.candidates)].filter(Boolean) as string[];
-    return [...new Set(vals)];
-  };
+  const selected = rows.flatMap((c) => {
+    const v = picked[c.name] ?? "skip";
+    if (v === "skip") return [];
+    const [kind, tag] = [v.slice(0, v.indexOf(":")), v.slice(v.indexOf(":") + 1)];
+    return [{ c, kind, tag }];
+  });
+  const nUpd = selected.filter((s) => s.kind === "update").length;
+  const nUpg = selected.filter((s) => s.kind === "upgrade").length;
 
   async function go() {
     setBusy(true);
     setErr("");
     try {
-      const p = await api.createStackPlan(hostId, project, selected.map(([container, toTag]) => ({ container, toTag: toTag! })));
+      const p = await api.createStackPlan(hostId, project, selected.map((s) => ({ container: s.c.name, toTag: s.tag })));
       nav(`/plans/${p.id}`);
       onClose();
     } catch (e) {
@@ -42,42 +67,54 @@ export function StackPlanner({ hostId, project, containers, onClose }: { hostId:
 
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/50 px-4 pt-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-label="Plan a stack upgrade" className="flex max-h-[75vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+      <div role="dialog" aria-label="Plan a stack" className="flex max-h-[78vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
         <header className="flex items-start gap-3 border-b border-line px-4 py-3">
           <Layers className="mt-0.5 size-5 text-accent" />
           <div className="min-w-0 flex-1">
-            <h2 className="font-semibold">Upgrade the whole stack</h2>
-            <p className="text-sm text-muted">One plan for <span className="font-mono text-fg">{project}</span>: shared backups, dependencies first, one rollback for everything.</p>
+            <h2 className="font-semibold">Plan the <span className="font-mono">{project}</span> stack</h2>
+            <p className="text-sm text-muted">
+              Choose per service. <strong className="font-medium text-fg">Update</strong> stays on the same version line (fixes, low risk).{" "}
+              <strong className="font-medium text-fg">Upgrade</strong> moves to a new major version (may need migrations).
+            </p>
           </div>
           <button onClick={onClose} className="rounded p-1 text-muted hover:text-fg" aria-label="Close"><X className="size-4" /></button>
         </header>
         <ul className="scrollbar-thin flex-1 divide-y divide-line overflow-y-auto">
-          {upgradable.map((c) => {
-            const on = Boolean(picked[c.name]);
+          {rows.map((c) => {
+            const v = picked[c.name] ?? "skip";
+            const upgrading = v.startsWith("upgrade:");
             return (
-              <li key={c.id} className={cx("flex flex-wrap items-center gap-3 px-4 py-3", !on && "opacity-60")}>
-                <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={on}
-                  onChange={(e) => setPicked({ ...picked, [c.name]: e.target.checked ? c.update.targetTag ?? null : null })} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    {c.service ?? c.name}
-                    {c.stateful.kind && c.stateful.kind !== "volume" && <Database className="size-3.5 text-muted" aria-label="database" />}
+              <li key={c.id} className={cx("space-y-2 px-4 py-3", v === "skip" && "opacity-70")}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-sm font-medium">
+                      {c.service ?? c.name}
+                      {isDb(c) && <Database className="size-3.5 text-muted" aria-label="database" />}
+                    </div>
+                    <div className="truncate font-mono text-xs text-muted">{c.repository}:{c.tag}</div>
                   </div>
-                  <div className="truncate font-mono text-xs text-muted">{c.repository}:{c.tag}</div>
+                  <select className="h-9 w-72 max-w-full rounded-lg border border-line bg-panel-2 px-2 text-sm outline-none focus:border-accent"
+                    value={v} onChange={(e) => setPicked({ ...picked, [c.name]: e.target.value })}>
+                    {optionsFor(c).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
                 </div>
-                <span className="text-xs text-muted">→</span>
-                <select className={cx(inputCls, "h-8 w-44 font-mono text-xs")} disabled={!on} value={picked[c.name] ?? c.update.targetTag ?? ""}
-                  onChange={(e) => setPicked({ ...picked, [c.name]: e.target.value })}>
-                  {options(c).map((t) => <option key={t} value={t}>{t === c.tag ? `${t} (new build)` : t}</option>)}
-                </select>
-                {c.update.kind && <Badge tone={KIND_TONE[c.update.kind]}>{c.update.kind === "digest" ? "new build" : c.update.kind}</Badge>}
+                {upgrading && isDb(c) && (
+                  <p className="flex items-start gap-2 rounded-md bg-warn/10 px-2 py-1.5 text-xs text-warn">
+                    <AlertTriangle className="mt-px size-3.5 shrink-0" />
+                    Database major upgrade: PatchPilot will dump the data, start the new version on a fresh volume and restore it. Expect longer downtime; the old volume is kept for rollback.
+                  </p>
+                )}
               </li>
             );
           })}
         </ul>
         {err && <p className="border-t border-line px-4 py-2 text-sm text-bad">{err}</p>}
-        <footer className="flex items-center gap-3 border-t border-line px-4 py-3">
-          <span className="flex-1 text-xs text-muted">Need a version that isn't listed? Use <strong>Versions</strong> on the container first, or plan it on its own.</span>
+        <footer className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3">
+          <span className="flex flex-1 flex-wrap gap-2 text-xs text-muted">
+            {nUpd > 0 && <Badge tone="info">{nUpd} update{nUpd > 1 ? "s" : ""}</Badge>}
+            {nUpg > 0 && <Badge tone="bad">{nUpg} upgrade{nUpg > 1 ? "s" : ""}</Badge>}
+            {selected.length === 0 && "Nothing selected"}
+          </span>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="primary" icon={<Sparkles className="size-4" />} loading={busy} disabled={selected.length === 0} onClick={go}>
             Plan {selected.length} service{selected.length === 1 ? "" : "s"}

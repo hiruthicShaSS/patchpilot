@@ -9,7 +9,7 @@ import {
   listPlans, listRuns, updateHost, updateMemory, updatePlan, type HostRecord,
 } from "./db.js";
 import { isScanning, scan } from "./scanner.js";
-import { answerPlan, findContainer, isPlanning, planPhase, rejectPlan, resolvePlanContainers, runPlanning, startPlan, startStackPlan } from "./plan/planner.js";
+import { answerPlan, findContainer, isPlanning, planChanges, planPhase, rejectPlan, resolvePlanContainers, runPlanning, startPlan, startStackPlan } from "./plan/planner.js";
 import { activeRunId, approveAndRun, decide, rollbackRun, runEvents } from "./runs.js";
 import { listModels } from "./llm/gemini.js";
 import { getApiKey, getHostById, publicSettings, saveSettings, storeApiKey } from "./settings.js";
@@ -246,8 +246,10 @@ export async function registerRoutes(app: FastifyInstance) {
       scan: s && {
         ...s,
         containers: s.containers.map((c) => {
-          const p = planFor(c.name, c.update.targetTag);
-          return { ...c, plan: p ? { id: p.id, status: p.status, risk: p.plan?.risk, toTag: p.toTag, plannedAt: p.plannedAt } : undefined };
+          const brief = (p?: (typeof plans)[number]) => (p ? { id: p.id, status: p.status, risk: p.plan?.risk, toTag: p.toTag, plannedAt: p.plannedAt } : undefined);
+          const p = c.update.targetTag ? planFor(c.name, c.update.targetTag) : undefined;
+          const up = c.update.majorAvailable ? planFor(c.name, c.update.majorAvailable) : undefined;
+          return { ...c, plan: brief(p), upgradePlan: brief(up) };
         }),
       },
     };
@@ -305,7 +307,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const p = ownPlan(req, id);
     const found = resolvePlanContainers(p);
     const run = listRuns([p.hostId], 500).find((r) => r.planId === id);
-    return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container, runId: run?.id, aiUsage: planUsage(id) };
+    return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container, runId: run?.id, aiUsage: planUsage(id), changes: planChanges(p) };
   });
   app.get("/api/plans/:id/preview", async (req, reply) => {
     const p = ownPlan(req, idParam(req));
@@ -360,6 +362,7 @@ export async function registerRoutes(app: FastifyInstance) {
     return {
       ...r, plan: plan && { id: plan.id, fromTag: plan.fromTag, toTag: plan.toTag, risk: plan.plan?.risk, summary: plan.plan?.summary }, logs: getRunLogs(r.id),
       aiUsage: { plan: planUsage(r.planId), run: runUsage(r.id) },
+      changes: plan ? planChanges(plan) : [],
     };
   });
   app.post("/api/runs/:id/rollback", async (req) => rollbackRun(ownRun(req, idParam(req)).id));

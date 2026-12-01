@@ -5,6 +5,7 @@ import { api, subscribeRun, type RunDetail, type RunLogLine } from "../api";
 import type { StepStatus } from "../../server/shared/types";
 import { Badge, Button, Card, Empty, STEP_ICON, Spinner, StatusIcon, cx, duration } from "../ui";
 import { PausedPanel } from "../PausedPanel";
+import { ChangeSummary } from "../ChangeSummary";
 import { UsageBreakdown, compactTokens, useMoney } from "../money";
 import type { UsageSummary } from "../api";
 import { Coins } from "lucide-react";
@@ -137,6 +138,7 @@ export function RunPage() {
       )}
       {err && <p className="text-sm text-bad">{err}</p>}
 
+      {run.status === "succeeded" && <ChangeSummary changes={run.changes} hostId={run.hostId} done />}
       {run.aiUsage && <RunCost usage={run.aiUsage} planId={run.planId} />}
 
       <div className="h-1.5 overflow-hidden rounded-full bg-panel-2">

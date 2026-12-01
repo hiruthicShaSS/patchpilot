@@ -173,6 +173,18 @@ export interface PlanTargetInfo {
   kind: UpdateKind | null;
 }
 
+/** One service in a plan, described in plain terms. */
+export interface PlanChange extends PlanTargetInfo {
+  /** Moving to a new major version (vs. a new build / patch / minor of the same line). */
+  upgrade: boolean;
+  /** What the container runs now (latest scan). */
+  currentTag?: string;
+  /** A newer major that this plan does NOT move to. */
+  notIncluded?: string;
+  /** A database whose major upgrades need a dump and restore (Postgres, MySQL/MariaDB, Mongo). */
+  database: boolean;
+}
+
 export interface PlanRecord {
   id: number;
   hostId: number;

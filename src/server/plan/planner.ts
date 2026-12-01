@@ -1,4 +1,5 @@
-import type { ContainerInfo, EvidenceSource, GuardIssue, PlanRecord, PlanTargetInfo, UpgradePlan } from "../shared/types.js";
+import type { ContainerInfo, EvidenceSource, GuardIssue, PlanChange, PlanRecord, PlanTargetInfo, UpgradePlan } from "../shared/types.js";
+import { isMajorJump } from "../versions/semver.js";
 import { createPlan, getPlan, getPlanInternals, latestPlanFor, latestScan, updatePlan } from "../db.js";
 import { decrypt, encrypt } from "../crypto.js";
 import { Researcher, type SearchOptions } from "../research/research.js";
@@ -257,4 +258,31 @@ export function resolvePlanContainers(rec: PlanRecord): { container: ContainerIn
   const container = targets[0]!;
   const stack = container.project ? scan.containers.filter((c) => c.project === container.project) : [container];
   return { container, stack, targets };
+}
+
+/**
+ * Plain-language description of what a plan changes, per service, plus what is NOT included
+ * (a newer major the plan doesn't move to). Shown before approval and after the run.
+ */
+export function planChanges(rec: PlanRecord): PlanChange[] {
+  const ctx = getPlanInternals(rec.id)?.context as Omit<PlanContext, "evidence"> | undefined;
+  const targets: PlanTargetInfo[] = rec.scope === "stack" && rec.targets?.length
+    ? rec.targets
+    : [{ containerName: rec.containerName, service: rec.service, repository: ctx?.container.repository ?? rec.containerName, fromTag: rec.fromTag, toTag: rec.toTag, kind: ctx?.updateKind ?? null }];
+  const scan = latestScan(rec.hostId);
+  return targets.map((t) => {
+    const now = scan?.containers.find((c) => c.name === t.containerName);
+    const kind = t.kind ?? (t.fromTag === t.toTag ? "digest" : null);
+    const upgrade = kind === "major" || isMajorJump(t.fromTag, t.toTag);
+    return {
+      ...t,
+      kind,
+      upgrade,
+      currentTag: now?.tag,
+      // A newer major than what this plan moves to, still available afterwards.
+      notIncluded: now?.update?.majorAvailable && now.update.majorAvailable !== t.toTag ? now.update.majorAvailable : undefined,
+      // Only these need a dump and restore across major versions.
+      database: ["postgres", "mysql", "mariadb", "mongo"].includes(now?.stateful.kind ?? ""),
+    };
+  });
 }

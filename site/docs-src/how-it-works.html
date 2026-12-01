@@ -8,7 +8,13 @@
   <li><strong>Pinned tags</strong> are compared with the registry's tag list using real version ordering (<code>1.10</code> &gt; <code>1.9</code>), keeping the same shape and suffix: <code>16.4-alpine</code> is only compared with other <code>&lt;major&gt;.&lt;minor&gt;-alpine</code> tags. Pre-releases are ignored.</li>
   <li>Docker Hub, GHCR, Quay and any OCI registry with anonymous pull. Local or private images show as <span class="pill muted">untracked</span>.</li>
 </ul>
-<p>The suggested target is the smallest step (patch, then minor, then major); you can plan any of them.</p>
+<h3>Updates vs. upgrades</h3>
+<p>PatchPilot keeps two kinds of change apart, everywhere:</p>
+<ul>
+  <li><strong>Update</strong>: stays on the version line your tag follows: a new build of <code>16-alpine</code>, or a patch or minor release. Bug and security fixes, low risk.</li>
+  <li><strong>Upgrade</strong>: a new major version (Postgres 16 → 19, Redis 7 → 8). It can need migrations or, for databases, a dump and restore, so it is never picked for you.</li>
+</ul>
+<p>The dashboard counts both and gives each its own button (<em>Update</em>, <em>Upgrade to 19</em>). A container on the latest build of its line is <em>up to date</em> even if a newer major exists. The stack planner lets you choose per service: don't change, update, or upgrade. Every plan starts with <em>What this plan does</em> in plain words, including what it does <em>not</em> include, and the result of a run lists what's still available with a one-click <em>Plan upgrade</em>. <strong>All versions</strong> lists every newer release if you want something specific.</p>
 
 <h2>3. Research</h2>
 <p>PatchPilot finds the project's source (the OCI <code>source</code> label, a list of popular images, GHCR owner/repo, or links in the Docker Hub description) and gathers, in priority order:</p>
