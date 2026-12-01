@@ -81,6 +81,12 @@ export class StepFailure extends Error {
   }
 }
 
+/**
+ * Helper containers (tar for backups/restores, wget for HTTP checks) get a low CPU weight so a large
+ * archive never starves the user's own apps; they only slow down when the CPU is actually contended.
+ */
+export const HELPER_RUN = ["docker", "run", "--rm", "--cpu-shares", "256"] as const;
+
 /** How long a health check keeps waiting past its timeout while the app is visibly still starting. */
 const MAX_EXTRA_WAIT_SEC = 600;
 
@@ -354,7 +360,7 @@ export class Executor {
     const stop = running && Boolean(t.stateful.kind);
     if (stop) await this.must(["docker", "stop", "-t", "60", name], stepId, "Stop for consistent backup");
     try {
-      await this.must(["docker", "run", "--rm", "-v", `${vol}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Archive volume", { stdoutFile: file, timeoutMs: 3600_000 });
+      await this.must([...HELPER_RUN, "-v", `${vol}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Archive volume", { stdoutFile: file, timeoutMs: 3600_000 });
     } finally {
       if (stop) await this.must(["docker", "start", name], stepId, "Restart after backup");
     }
@@ -474,7 +480,7 @@ export class Executor {
         deadline = Math.min(hardLimit, Date.now() + 60_000);
         this.info(`${name} is still starting (${last || "no response yet"}), waiting longer (latest log: ${busy})`, stepId);
       }
-      const r = await this.d.host.run(["docker", "run", "--rm", "--network", `container:${name}`, this.d.helperImage,
+      const r = await this.d.host.run([...HELPER_RUN, "--network", `container:${name}`, this.d.helperImage,
         "wget", "-q", "-S", "-O", "/dev/null", "-T", "10", url], { timeoutMs: 30000 });
       const m = /HTTP\/[\d.]+\s+(\d{3})/g;
       let status = 0;
@@ -511,9 +517,9 @@ export class Executor {
     const safety = await this.backupFile(`${stepId}-prerestore`, b.volume!, "tar.gz");
     const info = await this.inspect(name);
     if (info?.State?.Status === "running") await this.must(["docker", "stop", "-t", "60", name], stepId, "Stop before restore");
-    await this.must(["docker", "run", "--rm", "-v", `${b.volume}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Safety archive", { stdoutFile: safety });
+    await this.must([...HELPER_RUN, "-v", `${b.volume}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Safety archive", { stdoutFile: safety });
     this.info(`Current contents saved to ${basename(safety)} before restoring.`, stepId);
-    await this.must(["docker", "run", "--rm", "-i", "-v", `${b.volume}:/data`, this.d.helperImage, "sh", "-c", "find /data -mindepth 1 -delete && tar xzf - -C /data"], stepId, "Restore volume", { stdinFile: b.file });
+    await this.must([...HELPER_RUN, "-i", "-v", `${b.volume}:/data`, this.d.helperImage, "sh", "-c", "find /data -mindepth 1 -delete && tar xzf - -C /data"], stepId, "Restore volume", { stdinFile: b.file });
   }
 
   // ---------- rollback ----------

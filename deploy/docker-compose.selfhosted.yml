@@ -24,7 +24,8 @@ services:
       - ${PATCHPILOT_STACKS_DIR:?set PATCHPILOT_STACKS_DIR}:${PATCHPILOT_STACKS_DIR}
     labels:
       patchpilot.ignore: "true"
-    mem_limit: 256m
+    mem_limit: 192m
+    cpus: 1.0
 
 volumes:
   patchpilot-data:

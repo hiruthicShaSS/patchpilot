@@ -39,7 +39,7 @@ export async function gatherFacts(host: Host, t: ContainerInfo, helperImage?: st
   if (info?.State?.Status === "running") {
     let net = await host.run(["docker", "exec", name, "sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null"]);
     // Minimal images have no shell: read the same sockets from a helper sharing the container's network.
-    if (net.code !== 0 && helperImage) net = await host.run(["docker", "run", "--rm", "--network", `container:${name}`, helperImage, "sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null"]);
+    if (net.code !== 0 && helperImage) net = await host.run(["docker", "run", "--rm", "--cpu-shares", "256", "--network", `container:${name}`, helperImage, "sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null"]);
     if (net.code === 0) listeningPorts = parseListeningPorts(net.stdout);
   }
   const recent = await host.run(["docker", "logs", "--since", "30s", "--tail", "1", name]);

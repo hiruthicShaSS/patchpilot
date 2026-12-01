@@ -1,4 +1,4 @@
-import { createScan, finishScan, latestScan, listHosts } from "./db.js";
+import { createScan, finishScan, housekeeping, latestScan, listHosts } from "./db.js";
 import { discover } from "./docker/discovery.js";
 import { UpdateChecker, mapLimit } from "./updates.js";
 import { getHostById, getSettings } from "./settings.js";
@@ -25,7 +25,7 @@ export function scan(hostId: number): Promise<ScanResult | null> {
     try {
       const containers = await discover(host, settings.exclude);
       const checker = new UpdateChecker();
-      const updates = await mapLimit(containers, 6, (c) => checker.check(c));
+      const updates = await mapLimit(containers, 4, (c) => checker.check(c));
       const result = containers.map((c, i) => ({ ...c, update: updates[i]! }));
       const before = new Set((latestScan(hostId)?.containers ?? []).filter((c) => c.update.status === "update").map((c) => `${c.name}@${c.update.targetTag}`));
       finishScan(id, hostId, result);
@@ -62,6 +62,21 @@ export function scheduleScans() {
       if (!last || Date.now() - Date.parse(last) >= hours * 3600_000 - 60_000) scan(h.id).catch(() => {});
     }
   };
-  timer = setInterval(tick, 15 * 60_000);
+  let lastHousekeeping = 0;
+  const daily = () => {
+    if (Date.now() - lastHousekeeping < 86400_000) return;
+    lastHousekeeping = Date.now();
+    try {
+      const r = housekeeping();
+      if (r.logLines || r.research) log.info(`Housekeeping: removed ${r.logLines} old log lines and ${r.research} cached research entries`);
+    } catch (e) {
+      log.warn("Housekeeping failed", e);
+    }
+  };
+  timer = setInterval(() => {
+    tick();
+    daily();
+  }, 15 * 60_000);
   setTimeout(tick, 5000);
+  setTimeout(daily, 60_000);
 }

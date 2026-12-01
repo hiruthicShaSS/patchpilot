@@ -30,7 +30,8 @@ services:
       - ${PATCHPILOT_STACKS_DIR:-/srv}:${PATCHPILOT_STACKS_DIR:-/srv}
     labels:
       patchpilot.ignore: "true" # never plan upgrades of itself
-    mem_limit: 256m
+    mem_limit: 192m
+    cpus: 1.0
 
 volumes:
   patchpilot-data:

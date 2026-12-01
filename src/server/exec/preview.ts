@@ -41,7 +41,7 @@ export async function previewPlan(host: Host, plan: UpgradePlan, c: ContainerInf
           else if (s.backupKind === "redis") p.commands.push(`docker exec ${t.name} redis-cli BGSAVE`, `docker cp ${t.name}:/data/dump.rdb - > dump.rdb.tar`);
           else {
             if (t.stateful.kind) p.commands.push(`docker stop ${t.name}`);
-            p.commands.push(cmd(["docker", "run", "--rm", "-v", `${s.volume}:/data:ro`, helper, "tar", "czf", "-", "-C", "/data", "."]) + " > volume.tar.gz");
+            p.commands.push(cmd(["docker", "run", "--rm", "--cpu-shares", "256", "-v", `${s.volume}:/data:ro`, helper, "tar", "czf", "-", "-C", "/data", "."]) + " > volume.tar.gz");
             if (t.stateful.kind) p.commands.push(`docker start ${t.name}`);
           }
           break;
@@ -92,7 +92,7 @@ export async function previewPlan(host: Host, plan: UpgradePlan, c: ContainerInf
           p.commands.push(`poll docker inspect ${t.name} until healthy (timeout ${s.timeoutSec ?? 120}s)`);
           break;
         case "verify_http":
-          p.commands.push(cmd(["docker", "run", "--rm", "--network", `container:${t.name}`, helper, "wget", "-q", "-S", "-O", "/dev/null", s.url ?? ""]));
+          p.commands.push(cmd(["docker", "run", "--rm", "--cpu-shares", "256", "--network", `container:${t.name}`, helper, "wget", "-q", "-S", "-O", "/dev/null", s.url ?? ""]));
           break;
         case "restore":
           p.commands.push(`restore backup from step ${s.backupStepId} into ${t.name}`);

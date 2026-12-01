@@ -394,3 +394,17 @@ export function planCosts(planIds: number[]): Record<number, number> {
   const rows = db.prepare(`SELECT plan_id, SUM(COALESCE(cost_usd,0)) usd FROM ai_usage WHERE run_id IS NULL AND plan_id IN (${planIds.map(() => "?").join(",")}) GROUP BY plan_id`).all(...planIds) as any[];
   return Object.fromEntries(rows.map((r) => [r.plan_id, r.usd]));
 }
+
+/**
+ * Keeps the database small on long-running installs: full run logs are kept for `logDays` (the run
+ * records themselves, their status and steps, are kept forever), cached release-note research is
+ * refetched after `researchDays`, and AI usage rows are summarised away after a year.
+ */
+export function housekeeping(logDays = 90, researchDays = 30) {
+  const cutoff = (days: number) => new Date(Date.now() - days * 86400_000).toISOString();
+  const logs = db.prepare("DELETE FROM run_logs WHERE run_id IN (SELECT id FROM runs WHERE finished_at IS NOT NULL AND finished_at < ?)").run(cutoff(logDays));
+  const research = db.prepare("DELETE FROM research_cache WHERE fetched_at < ?").run(cutoff(researchDays));
+  db.prepare("DELETE FROM ai_usage WHERE created_at < ?").run(cutoff(400));
+  if (Number(logs.changes) + Number(research.changes) > 1000) db.exec("VACUUM");
+  return { logLines: Number(logs.changes), research: Number(research.changes) };
+}

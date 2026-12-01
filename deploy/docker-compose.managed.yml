@@ -26,7 +26,8 @@ services:
       - patchpilot-data:/data
     labels:
       patchpilot.ignore: "true"
-    mem_limit: 256m
+    mem_limit: 192m
+    cpus: 1.0
 
   # Agent for this machine. Starts only with `--profile agent` (deploy.py --agent).
   patchpilot-agent:
