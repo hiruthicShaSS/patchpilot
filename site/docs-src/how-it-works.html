@@ -33,5 +33,15 @@
 <h2>5. Guard</h2>
 <p>Deterministic code then validates and repairs the plan. This is what actually decides; see the <a href="/docs/safety.html">safety model</a>. Examples of what it fixes automatically: inserting backups the model forgot, adding a pull before recreate and a health wait after it, rewriting <code>127.0.0.1:18080</code> health URLs to the container's own port, pinning <code>PGDATA</code> for Postgres 18+ images, and stripping fields that don't belong to a step type.</p>
 
+<h2>AI cost</h2>
+<p>Every Gemini call is recorded with its input, cached, output and thinking tokens and any Google Search queries, and priced at Google's published list prices (free-tier usage costs nothing, so your bill can be lower). The plan page shows what the plan cost; the run page shows <em>plan + this run = total</em>; Settings shows the month, converted to your currency with a daily exchange rate.</p>
+<p>Choose a cost mode in Settings:</p>
+<ul>
+  <li><strong>Economy</strong>: the fast model plans and reviews with little thinking; reviews only risky plans; web search only when no release notes exist. In tests, about 93% cheaper than Thorough.</li>
+  <li><strong>Balanced</strong> (default): the Pro model plans with medium thinking; the fast model reviews risky plans; web search when notes are thin or for major upgrades. About 70% cheaper than Thorough.</li>
+  <li><strong>Thorough</strong>: the Pro model with full thinking for everything, every plan reviewed and searched.</li>
+</ul>
+<p>In every mode: low-risk plans skip the second review (the deterministic guards cover them), failures are diagnosed without AI when the automatic diagnosis is confident, successful runs don't call the AI, and prompts are ordered so Gemini's implicit cache can bill repeated context at 10% of the input price.</p>
+
 <h2>Questions</h2>
 <p>When an upgrade needs something PatchPilot can't discover (an email address, a domain, a new required API key, a choice between options), the plan comes back with a short form. Answers are encrypted; secret ones are never sent to Gemini (the plan refers to them as <code>{{answer:q1}}</code> and they are filled in only when the step runs). Non-secret answers are remembered so you aren't asked twice.</p>

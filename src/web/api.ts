@@ -10,6 +10,18 @@ export type VersionList = {
   versions: Array<{ tag: string; kind: "patch" | "minor" | "major" }>;
   plans: Array<{ id: number; toTag: string; status: string; risk?: string }>;
 };
+export interface UsageSummary {
+  calls: number;
+  tokens: number;
+  promptTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  searchQueries: number;
+  costUsd: number;
+  unpriced: number;
+  byPurpose: Array<{ purpose: string; calls: number; tokens: number; costUsd: number }>;
+}
 export type HostCreated = { host: HostInfo; token?: string; install?: { docker: string; compose: string } };
 
 export type ScanContainer = ContainerInfo & {
@@ -24,8 +36,8 @@ export interface ScanResponse {
   stackPlans: Record<string, { id: number; status: string; risk?: string; plannedAt?: string; targets: number }>;
   scan: (Omit<ScanResult, "containers"> & { containers: ScanContainer[] }) | null;
 }
-export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number };
-export type RunDetail = RunRecord & { logs: RunLogLine[]; plan: { id: number; fromTag: string; toTag: string; risk?: string; summary?: string } | null };
+export type PlanDetail = PlanRecord & { planning: boolean; phase?: string; container?: ScanContainer; runId?: number; aiUsage?: UsageSummary };
+export type RunDetail = RunRecord & { aiUsage?: { plan: UsageSummary; run: UsageSummary }; logs: RunLogLine[]; plan: { id: number; fromTag: string; toTag: string; risk?: string; summary?: string } | null };
 export type StepPreview = { commands: string[]; diff?: string };
 
 export class ApiError extends Error {
@@ -64,7 +76,9 @@ export const api = {
   addMemory: (text: string, scope = "global") => req<MemoryEntry>("POST", "/api/memory", { text, scope }),
   updateMemory: (id: number, text: string) => req("PUT", `/api/memory/${id}`, { text }),
   deleteMemory: (id: number) => req("DELETE", `/api/memory/${id}`),
-  plans: () => req<Array<Omit<PlanRecord, "plan" | "evidence"> & { risk?: string }>>("GET", "/api/plans"),
+  plans: () => req<Array<Omit<PlanRecord, "plan" | "evidence"> & { risk?: string; aiCostUsd: number }>>("GET", "/api/plans"),
+  usage: () => req<{ month: UsageSummary; monthStart: string; pricing: { url: string; checked: string }; searchFreePerMonth: number }>("GET", "/api/usage"),
+  rates: () => req<{ rates: Record<string, number>; fetchedAt: string; source: string }>("GET", "/api/rates"),
   createPlan: (hostId: number, container: string, toTag?: string, force?: boolean) => req<PlanRecord>("POST", "/api/plans", { hostId, container, toTag, force }),
   createStackPlan: (hostId: number, project: string, targets?: Array<{ container: string; toTag?: string }>, force?: boolean) =>
     req<PlanRecord>("POST", "/api/plans", { hostId, project, targets, force }),
@@ -75,7 +89,7 @@ export const api = {
   retry: (id: number) => req<PlanRecord>("POST", `/api/plans/${id}/retry`, {}),
   reject: (id: number, reason?: string) => req<PlanRecord>("POST", `/api/plans/${id}/reject`, { reason }),
   approve: (id: number, ack: { acknowledgeExec?: boolean; acknowledgeManual?: boolean }) => req<RunRecord>("POST", `/api/plans/${id}/approve`, ack),
-  runs: () => req<Array<Omit<RunRecord, "steps"> & { stepCount: number }>>("GET", "/api/runs"),
+  runs: () => req<Array<Omit<RunRecord, "steps"> & { stepCount: number; aiCostUsd: number }>>("GET", "/api/runs"),
   run: (id: number) => req<RunDetail>("GET", `/api/runs/${id}`),
   rollback: (id: number) => req<RunRecord>("POST", `/api/runs/${id}/rollback`, {}),
   decide: (id: number, action: "fix" | "retry" | "skip" | "rollback", opts: { acknowledgeExec?: boolean } = {}) =>

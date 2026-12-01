@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bell, Brain, Check, HardDrive, KeyRound, LifeBuoy, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { Bell, Brain, Check, Coins, HardDrive, KeyRound, LifeBuoy, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { api, type MemoryEntry, type PublicSettings } from "../api";
 import { useSession } from "../session";
 import { Badge, Button, Card, Field, Spinner, cx, inputCls, timeAgo } from "../ui";
+import { CURRENCIES, UsageBreakdown, compactTokens, localeCurrency, resetMoney, useMoney } from "../money";
 
 function Section({ icon, title, desc, children }: { icon: ReactNode; title: string; desc: ReactNode; children: ReactNode }) {
   return (
@@ -89,6 +90,49 @@ function MemoryList() {
   );
 }
 
+const MODES = [
+  ["economy", "Economy", "Fast model for planning and review, minimal thinking, review only for risky plans, web search only when no release notes exist. Roughly 10x cheaper; fine for routine updates."],
+  ["balanced", "Balanced (recommended)", "Pro model plans with medium thinking; a cheaper model reviews risky plans; web search only when notes are thin or for major upgrades."],
+  ["thorough", "Thorough", "Pro model with full thinking for everything, every plan reviewed and searched. Best for critical databases; costs the most."],
+] as const;
+
+function AiCostSection({ value, onChange }: { value: { aiMode: PublicSettings["aiMode"]; currency: string }; onChange: (v: Partial<PublicSettings>) => void }) {
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof api.usage>> | null>(null);
+  const { fmt, currency } = useMoney();
+  useEffect(() => {
+    api.usage().then(setUsage).catch(() => {});
+  }, []);
+  return (
+    <Section icon={<Coins className="size-4" />} title="AI cost" desc={<>How much AI PatchPilot uses, and what it costs at Google's <a className="text-accent hover:underline" href={usage?.pricing.url ?? "https://ai.google.dev/gemini-api/docs/pricing"} target="_blank" rel="noreferrer">list prices</a>{usage && <> (checked {usage.pricing.checked})</>}.</>}>
+      {usage && (
+        <div className="rounded-lg border border-line p-3">
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <span className="text-2xl font-semibold tabular-nums">{fmt(usage.month.costUsd)}</span>
+            <span className="text-sm text-muted">this month · {compactTokens(usage.month.tokens)} tokens · {usage.month.calls} calls</span>
+          </div>
+          {usage.month.calls > 0 && <UsageBreakdown usage={usage.month} className="mt-2 text-xs" />}
+          {usage.month.searchQueries > 0 && <p className="mt-1 text-xs text-muted">Web searches: the first {usage.searchFreePerMonth.toLocaleString()} per month are free with Google; they're counted at full price here.</p>}
+        </div>
+      )}
+      <div className="grid gap-2">
+        {MODES.map(([val, label, hint]) => (
+          <button key={val} onClick={() => onChange({ aiMode: val })}
+            className={`rounded-lg border px-3 py-2 text-left text-sm ${value.aiMode === val ? "border-accent bg-accent/5" : "border-line hover:bg-panel-2"}`}>
+            <div className="font-medium">{label}</div>
+            <div className="text-xs text-muted">{hint}</div>
+          </button>
+        ))}
+      </div>
+      <Field label="Show costs in" hint={`Converted from USD with a daily exchange rate. Currently ${currency}.`}>
+        <select className={`${inputCls} w-48`} value={value.currency} onChange={(e) => onChange({ currency: e.target.value })}>
+          <option value="">Automatic ({localeCurrency()})</option>
+          {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </Field>
+    </Section>
+  );
+}
+
 export function SettingsPage() {
   const { me } = useSession();
   const [s, setS] = useState<PublicSettings | null>(null);
@@ -124,6 +168,7 @@ export function SettingsPage() {
 
   const saveAll = () => run("save", async () => {
     const next = await api.saveSettings(draft);
+    if (draft.currency !== undefined) resetMoney();
     setS(next);
     setDraft({});
     setSaved("Saved");
@@ -186,6 +231,8 @@ export function SettingsPage() {
           </Field>
         </div>
       </Section>
+
+      <AiCostSection value={{ aiMode: v.aiMode, currency: v.currency }} onChange={(x) => set(x)} />
 
       <Section icon={<UserRound className="size-4" />} title="About you & your setup" desc="Anything every plan should respect. It's sent with each planning request, so leave secrets out.">
         <textarea

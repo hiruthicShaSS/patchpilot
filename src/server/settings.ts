@@ -23,6 +23,10 @@ export interface Settings {
   learning: boolean;
   onFailure: "ask" | "rollback";
   failureTimeoutMinutes: number;
+  /** How much AI each job gets: economy, balanced (default) or thorough. */
+  aiMode: "economy" | "balanced" | "thorough";
+  /** ISO currency code for showing AI costs ("" = pick from the browser's locale). */
+  currency: string;
 }
 
 const DEFAULTS: Settings = {
@@ -38,6 +42,8 @@ const DEFAULTS: Settings = {
   learning: true,
   onFailure: "ask",
   failureTimeoutMinutes: 30,
+  aiMode: "balanced",
+  currency: "",
 };
 
 const key = (accountId: number, k: string) => `a${accountId}:${k}`;
@@ -61,6 +67,8 @@ export function saveSettings(accountId: number, patch: Partial<Settings> & { smt
   next.exclude = (next.exclude ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 100);
   next.aboutYou = String(next.aboutYou ?? "").slice(0, 4000);
   next.onFailure = next.onFailure === "rollback" ? "rollback" : "ask";
+  next.aiMode = ["economy", "balanced", "thorough"].includes(next.aiMode) ? next.aiMode : "balanced";
+  next.currency = /^[A-Z]{3}$/.test(String(next.currency ?? "")) ? next.currency : "";
   next.failureTimeoutMinutes = Math.max(0, Math.min(24 * 60, Math.round(Number(next.failureTimeoutMinutes) || 0)));
   // Tenants of a managed instance must not choose where the server writes files.
   if (config.mode === "managed") next.backupDir = cur.backupDir;

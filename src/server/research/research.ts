@@ -4,6 +4,8 @@ import { config } from "../config.js";
 import { parseImageRef, isDockerHub } from "../registry/ref.js";
 import { compareNums, inRange, parseTag } from "../versions/semver.js";
 import { log } from "../log.js";
+import { meterUsage, type UsageMeter } from "../llm/gemini.js";
+import { usageFrom } from "../llm/pricing.js";
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -38,8 +40,18 @@ const KNOWN_REPOS: Record<string, string> = {
   "ghcr.io/paperless-ngx/paperless-ngx": "paperless-ngx/paperless-ngx",
 };
 
-const MAX_SOURCE_CHARS = 8000;
-const MAX_TOTAL_CHARS = 60000;
+// Prompt size drives cost: ~4 characters per token. Condensing keeps headings and upgrade-relevant lines.
+const MAX_SOURCE_CHARS = 5000;
+const MAX_TOTAL_CHARS = 40000;
+
+export interface SearchOptions {
+  key: string;
+  model: string;
+  /** "always", only when release notes are thin (or a major upgrade), or only when none were found. */
+  when: "always" | "thin" | "none-found";
+  meter?: UsageMeter;
+  major?: boolean;
+}
 
 export function githubRepoFrom(url?: string): string | null {
   if (!url) return null;
@@ -235,7 +247,7 @@ export class Researcher {
    * Ask Gemini (with Google Search grounding) where the official upgrade notes are, then fetch those
    * pages ourselves. Only the fetched pages become evidence; the model's own words never do.
    */
-  async webSearch(c: ContainerInfo, repo: string | null, from: string, to: string, search: { key: string; model: string }): Promise<EvidenceSource[]> {
+  async webSearch(c: ContainerInfo, repo: string | null, from: string, to: string, search: SearchOptions): Promise<EvidenceSource[]> {
     const name = c.repository.replace(/^library\//, "");
     const prompt = `Find the OFFICIAL release notes, changelog, upgrade or migration guide for the software in the Docker image "${name}"${repo ? ` (source: github.com/${repo})` : ""} covering an upgrade from version ${from} to ${to}. Prefer the project's own documentation website and announcements over third-party blogs. Reply with one sentence per source.`;
     let chunks: Array<{ web?: { uri?: string; title?: string } }> = [];
@@ -243,12 +255,15 @@ export class Researcher {
       const res = await this.fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(search.model)}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": search.key },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }] }),
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { thinkingConfig: { thinkingLevel: "low" } } }),
         signal: AbortSignal.timeout(90_000),
       });
       if (!res.ok) return [];
       const body = (await res.json()) as any;
-      chunks = body.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const gm = body.candidates?.[0]?.groundingMetadata;
+      // Billed: tokens plus each Google Search query the model ran.
+      meterUsage(search.meter, search.model, usageFrom(body.usageMetadata, (gm?.webSearchQueries ?? []).length));
+      chunks = gm?.groundingChunks ?? [];
     } catch (e) {
       log.warn("web search failed", e);
       return [];
@@ -274,7 +289,7 @@ export class Researcher {
    * Gather evidence for one update, cached per (image, from, to). Sources in priority order:
    * release notes and changelogs, upgrade guides, official docs, web search results, Docker Hub.
    */
-  async gather(c: ContainerInfo, from: string, to: string, opts: { force?: boolean; search?: { key: string; model: string } } = {}): Promise<EvidenceSource[]> {
+  async gather(c: ContainerInfo, from: string, to: string, opts: { force?: boolean; search?: SearchOptions } = {}): Promise<EvidenceSource[]> {
     const key = `${c.registry}/${c.repository}`;
     if (!opts.force) {
       const cached = getResearch(key, from, to);
@@ -301,8 +316,12 @@ export class Researcher {
       const page = await this.docsPage(homepage, `Official site: ${new URL(homepage).hostname}`);
       if (page) evidence.push(page);
     }
-    if (opts.search) evidence.push(...(await this.webSearch(c, repo, from, to, opts.search)));
-    if (hub) evidence.push(hub);
+    const notesChars = evidence.filter((e) => ["github_release", "changelog", "upgrade_guide"].includes(e.kind)).reduce((n, e) => n + e.text.length, 0);
+    const s = opts.search;
+    const wantSearch = s && (s.when === "always" || (s.when === "thin" && (notesChars < 2000 || s.major)) || (s.when === "none-found" && notesChars === 0));
+    if (s && wantSearch) evidence.push(...(await this.webSearch(c, repo, from, to, s)));
+    // The Docker Hub description is mostly marketing; only worth its tokens when real notes are missing.
+    if (hub && notesChars < 2000) evidence.push(hub);
     if (!evidence.some((e) => ["github_release", "changelog", "upgrade_guide", "web", "docs"].includes(e.kind))) {
       evidence.push({ kind: "note", title: "No release notes found", url: "", text: `PatchPilot could not find release notes for ${c.repository} between ${from} and ${to}${repo ? ` (looked in github.com/${repo})` : ""}.` });
     }

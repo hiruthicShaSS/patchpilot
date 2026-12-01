@@ -1,9 +1,11 @@
 import type { ContainerInfo, EvidenceSource, GuardIssue, PlanRecord, PlanTargetInfo, UpgradePlan } from "../shared/types.js";
 import { createPlan, getPlan, getPlanInternals, latestPlanFor, latestScan, updatePlan } from "../db.js";
 import { decrypt, encrypt } from "../crypto.js";
-import { Researcher } from "../research/research.js";
+import { Researcher, type SearchOptions } from "../research/research.js";
 import { generateJson } from "../llm/gemini.js";
-import { PLANNER_SYSTEM, REVIEWER_SYSTEM, plannerPrompt, reviewerPrompt, type AnswerContext } from "../llm/prompts.js";
+import { PLANNING_SYSTEM, plannerPrompt, reviewerPrompt, type AnswerContext } from "../llm/prompts.js";
+import { aiProfile } from "../llm/budget.js";
+import type { UsageMeter } from "../llm/gemini.js";
 import { planJsonSchema, planZ, reviewJsonSchema, reviewZ } from "../llm/schema.js";
 import { guardPlan, maxRisk, targetsOf, type PlanContext, type PlanTarget } from "./guards.js";
 import { getApiKey, getSettings } from "../settings.js";
@@ -109,12 +111,13 @@ export function getAnswers(id: number): Record<string, string> {
 }
 
 /** Release notes for every target, sharing one prompt budget. */
-async function gatherEvidence(base: Omit<PlanContext, "evidence">, opts: { force?: boolean; search?: { key: string; model: string } }): Promise<EvidenceSource[]> {
+async function gatherEvidence(base: Omit<PlanContext, "evidence">, opts: { force?: boolean; search?: SearchOptions }): Promise<EvidenceSource[]> {
   const targets = targetsOf(base);
-  const budget = Math.floor(90_000 / targets.length);
+  // Total evidence budget across targets (~4 characters per token): keeps every planning call small.
+  const budget = Math.floor(60_000 / targets.length);
   const out: EvidenceSource[] = [];
   for (const t of targets) {
-    const ev = await researcher.gather(t.container, t.fromTag, t.toTag, opts);
+    const ev = await researcher.gather(t.container, t.fromTag, t.toTag, { force: opts.force, search: opts.search ? { ...opts.search, major: t.updateKind === "major" } : undefined });
     let used = 0;
     for (const e of ev) {
       if (used + e.text.length > budget && e.kind !== "note") continue;
@@ -138,11 +141,13 @@ export async function runPlanning(id: number, opts: { refresh?: boolean } = {}):
     const settings = getSettings(accountId);
     const key = getApiKey(accountId)?.key;
     if (!key) throw new Error("No Gemini API key configured. Add one in Settings.");
+    const profile = aiProfile(settings);
+    const meter = (purpose: UsageMeter["purpose"]): UsageMeter => ({ accountId, planId: id, purpose });
     phases.set(id, "research");
     // Release notes are cached per image and version pair; "Refresh" re-fetches everything.
     const evidence = rec.evidence.length && !opts.refresh
       ? rec.evidence
-      : await gatherEvidence(base, { force: opts.refresh, search: { key, model: settings.fastModel } });
+      : await gatherEvidence(base, { force: opts.refresh, search: { key, model: settings.fastModel, when: profile.webSearch, meter: meter("research") } });
     updatePlan(id, { evidence });
     const ctx: PlanContext = { ...base, evidence };
     const user = {
@@ -155,27 +160,41 @@ export async function runPlanning(id: number, opts: { refresh?: boolean } = {}):
 
     // Pass 1: plan.
     phases.set(id, "plan");
-    const first = await generateJson<unknown>({ model: settings.planModel, system: PLANNER_SYSTEM, prompt: plannerPrompt(ctx, { answers, user }), schema: planJsonSchema, key });
+    const planCall = (prompt: string, purpose: "plan" | "revise") =>
+      generateJson<unknown>({ ...profile.plan, system: PLANNING_SYSTEM, prompt, schema: planJsonSchema, key, meter: meter(purpose) });
+    const reviewCall = (p: UpgradePlan) =>
+      generateJson<unknown>({ ...profile.review, system: PLANNING_SYSTEM, prompt: reviewerPrompt(ctx, p, user), schema: reviewJsonSchema, key, meter: meter("review") });
+    const first = await planCall(plannerPrompt(ctx, { answers, user }), "plan");
     let plan = planZ.parse(first.data) as UpgradePlan;
     let model = first.model;
 
-    // Pass 2: independent review; one revision if it finds real problems.
-    phases.set(id, "review");
-    let review = reviewZ.parse((await generateJson<unknown>({ model: settings.planModel, system: REVIEWER_SYSTEM, prompt: reviewerPrompt(ctx, plan, user), schema: reviewJsonSchema, key })).data);
-    const serious = review.issues.filter((i) => i.severity !== "low");
-    if (review.verdict === "revise" && serious.length) {
-      phases.set(id, "revise");
-      const feedback = serious.map((i) => `[${i.check}] ${i.detail}`);
-      const revised = await generateJson<unknown>({ model: settings.planModel, system: PLANNER_SYSTEM, prompt: plannerPrompt(ctx, { answers, previous: plan, feedback, user }), schema: planJsonSchema, key });
-      plan = planZ.parse(revised.data) as UpgradePlan;
-      model = revised.model;
-      const second = reviewZ.parse((await generateJson<unknown>({ model: settings.planModel, system: REVIEWER_SYSTEM, prompt: reviewerPrompt(ctx, plan, user), schema: reviewJsonSchema, key })).data);
-      review = { ...second, issues: [...second.issues] };
-      if (second.verdict === "revise" && second.issues.some((i) => i.severity === "high")) {
-        plan.risk = maxRisk(plan.risk, "manual_steps");
+    // Pass 2: independent review, skipped for plans the guards fully cover (cheap, stateless, no
+    // breaking changes) unless the cost mode says "always". One revision when it finds real problems.
+    const targets = targetsOf(ctx);
+    const risky = plan.risk !== "safe" || plan.breakingChanges.some((b) => b.appliesToThisSetup) || plan.steps.some((s) => s.type === "exec")
+      || targets.some((t) => t.container.stateful.kind || t.updateKind === "major") || plan.questions.length > 0;
+    let review: { verdict: "ok" | "revise" | "downgrade"; suggestedRisk: UpgradePlan["risk"]; issues: Array<{ check: string; severity: "high" | "medium" | "low"; detail: string }> } =
+      { verdict: "ok", suggestedRisk: plan.risk, issues: [] };
+    let reviewed = false;
+    if (profile.reviewWhen === "always" || risky) {
+      phases.set(id, "review");
+      review = reviewZ.parse((await reviewCall(plan)).data);
+      reviewed = true;
+      const serious = review.issues.filter((i) => (profile.reviseOn as string[]).includes(i.severity));
+      if (review.verdict === "revise" && serious.length) {
+        phases.set(id, "revise");
+        const feedback = serious.map((i) => `[${i.check}] ${i.detail}`);
+        const revised = await planCall(plannerPrompt(ctx, { answers, previous: plan, feedback, user }), "revise");
+        plan = planZ.parse(revised.data) as UpgradePlan;
+        model = revised.model;
+        const second = reviewZ.parse((await reviewCall(plan)).data);
+        review = { ...second, issues: [...second.issues] };
+        if (second.verdict === "revise" && second.issues.some((i) => i.severity === "high")) {
+          plan.risk = maxRisk(plan.risk, "manual_steps");
+        }
       }
+      if (review.verdict !== "ok") plan.risk = maxRisk(plan.risk, review.suggestedRisk);
     }
-    if (review.verdict !== "ok") plan.risk = maxRisk(plan.risk, review.suggestedRisk);
 
     phases.set(id, "guard");
     // Pass 3: deterministic guards — these win over anything the model said.
@@ -190,7 +209,9 @@ export async function runPlanning(id: number, opts: { refresh?: boolean } = {}):
     updatePlan(id, {
       plan: guarded.plan,
       issues,
-      review: { verdict: review.verdict, issues: review.issues.map((i) => `${i.severity}: [${i.check}] ${i.detail}`) },
+      review: reviewed
+        ? { verdict: review.verdict, issues: review.issues.map((i) => `${i.severity}: [${i.check}] ${i.detail}`) }
+        : { verdict: "skipped", issues: ["Low-risk plan: the automatic safety checks cover it, so the second AI review was skipped to save cost."] },
       status,
       model,
       planned: true,
@@ -219,7 +240,7 @@ export function rejectPlan(id: number, reason?: string) {
     void learn(acc, ctx.container, `The user REJECTED the plan to upgrade ${rec.containerName} from ${rec.fromTag} to ${rec.toTag}.
 Their reason: ${reason.trim()}
 Plan summary: ${rec.plan?.summary ?? ""}
-Steps: ${(rec.plan?.steps ?? []).map((s) => `${s.type}: ${s.title}`).join("; ")}`);
+Steps: ${(rec.plan?.steps ?? []).map((s) => `${s.type}: ${s.title}`).join("; ")}`, { planId: id });
   }
 }
 

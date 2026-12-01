@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { History as HistoryIcon } from "lucide-react";
 import { api } from "../api";
 import { Badge, Card, Empty, RiskBadge, Spinner, cx, duration, timeAgo } from "../ui";
+import { useMoney } from "../money";
 
 const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
 const PLAN_TONE: Record<string, "ok" | "warn" | "bad" | "muted" | "info" | "accent"> = {
@@ -13,6 +14,7 @@ export function HistoryPage() {
   const [runs, setRuns] = useState<Awaited<ReturnType<typeof api.runs>> | null>(null);
   const [plans, setPlans] = useState<Awaited<ReturnType<typeof api.plans>> | null>(null);
   const [tab, setTab] = useState<"runs" | "plans">("runs");
+  const { fmt } = useMoney();
   useEffect(() => {
     api.runs().then(setRuns).catch(() => setRuns([]));
     api.plans().then(setPlans).catch(() => setPlans([]));
@@ -39,11 +41,12 @@ export function HistoryPage() {
           ) : (
             <div className="divide-y divide-line">
               {runs.map((r) => (
-                <Link key={r.id} to={`/runs/${r.id}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 hover:bg-panel-2/50 md:grid-cols-[60px_minmax(0,1fr)_auto_120px_100px]">
+                <Link key={r.id} to={`/runs/${r.id}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 hover:bg-panel-2/50 md:grid-cols-[60px_minmax(0,1fr)_auto_90px_120px_100px]">
                   <span className="font-mono text-xs text-muted">#{r.id}</span>
                   <span className="truncate text-sm font-medium">{r.containerName}</span>
                   <Badge tone={RUN_TONE[r.status]}>{r.status.replace("_", " ")}</Badge>
                   <span className="text-xs text-muted max-md:hidden">{timeAgo(r.startedAt)}</span>
+                  <span className="text-right text-xs tabular-nums text-muted max-md:hidden" title="AI cost: plan + run">{fmt(r.aiCostUsd)}</span>
                   <span className="text-right text-xs tabular-nums text-muted max-md:hidden">{duration(r.startedAt, r.finishedAt)}</span>
                 </Link>
               ))}
@@ -54,12 +57,13 @@ export function HistoryPage() {
         ) : (
           <div className="divide-y divide-line">
             {plans.map((p) => (
-              <Link key={p.id} to={`/plans/${p.id}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 hover:bg-panel-2/50 md:grid-cols-[60px_minmax(0,1fr)_minmax(0,1fr)_auto_auto_100px]">
+              <Link key={p.id} to={`/plans/${p.id}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 hover:bg-panel-2/50 md:grid-cols-[60px_minmax(0,1fr)_minmax(0,1fr)_auto_auto_90px_100px]">
                 <span className="font-mono text-xs text-muted">#{p.id}</span>
                 <span className="truncate text-sm font-medium">{p.containerName}</span>
                 <span className="truncate font-mono text-xs text-muted max-md:hidden">{p.fromTag} → {p.toTag}</span>
                 <span className="max-md:hidden">{p.risk && <RiskBadge risk={p.risk} />}</span>
                 <Badge tone={PLAN_TONE[p.status] ?? "muted"}>{p.status.replace("_", " ")}</Badge>
+                <span className="text-right text-xs tabular-nums text-muted max-md:hidden" title="AI cost of this plan">{fmt(p.aiCostUsd)}</span>
                 <span className="text-right text-xs text-muted max-md:hidden">{timeAgo(p.createdAt)}</span>
               </Link>
             ))}

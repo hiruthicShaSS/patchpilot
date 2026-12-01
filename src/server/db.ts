@@ -51,6 +51,14 @@ const MIGRATIONS = [
   `ALTER TABLE plans ADD COLUMN scope TEXT NOT NULL DEFAULT 'container';
    ALTER TABLE plans ADD COLUMN targets TEXT;
    ALTER TABLE plans ADD COLUMN planned_at TEXT;`,
+  // v4: AI usage and cost per call, attributed to a plan and/or a run.
+  `CREATE TABLE ai_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, plan_id INTEGER, run_id INTEGER,
+     purpose TEXT NOT NULL, model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+     output_tokens INTEGER NOT NULL, thinking_tokens INTEGER NOT NULL, search_queries INTEGER NOT NULL DEFAULT 0,
+     cost_usd REAL, created_at TEXT NOT NULL);
+   CREATE INDEX ai_usage_plan ON ai_usage(plan_id);
+   CREATE INDEX ai_usage_run ON ai_usage(run_id);
+   CREATE INDEX ai_usage_account ON ai_usage(account_id, created_at);`,
 ];
 
 db.exec("PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)");
@@ -326,4 +334,63 @@ export function accountClaimed(id: number): boolean {
 }
 export function claimAccount(id: number, email: string, passwordHash: string, name?: string) {
   db.prepare("UPDATE accounts SET email = ?, password_hash = ?, name = COALESCE(?, name) WHERE id = ?").run(email.toLowerCase(), passwordHash, name ?? null, id);
+}
+
+// ---------- AI usage ----------
+export interface UsageRow {
+  accountId: number;
+  planId?: number;
+  runId?: number;
+  purpose: string;
+  model: string;
+  promptTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  searchQueries: number;
+  costUsd: number | null;
+}
+export function recordUsage(u: UsageRow) {
+  db.prepare(`INSERT INTO ai_usage (account_id, plan_id, run_id, purpose, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, search_queries, cost_usd, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(u.accountId, u.planId ?? null, u.runId ?? null, u.purpose, u.model, u.promptTokens, u.cachedTokens,
+    u.outputTokens, u.thinkingTokens, u.searchQueries, u.costUsd, now());
+}
+export interface UsageSummary {
+  calls: number;
+  tokens: number;
+  promptTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  searchQueries: number;
+  costUsd: number;
+  /** Some calls used a model without a known price. */
+  unpriced: number;
+  byPurpose: Array<{ purpose: string; calls: number; tokens: number; costUsd: number }>;
+}
+function summarize(where: string, args: unknown[]): UsageSummary {
+  const rows = db.prepare(`SELECT purpose, COUNT(*) calls, SUM(prompt_tokens) p, SUM(cached_tokens) c, SUM(output_tokens) o, SUM(thinking_tokens) t,
+    SUM(search_queries) q, SUM(COALESCE(cost_usd, 0)) usd, SUM(cost_usd IS NULL) unpriced FROM ai_usage WHERE ${where} GROUP BY purpose`).all(...(args as any[])) as any[];
+  const s: UsageSummary = { calls: 0, tokens: 0, promptTokens: 0, cachedTokens: 0, outputTokens: 0, thinkingTokens: 0, searchQueries: 0, costUsd: 0, unpriced: 0, byPurpose: [] };
+  for (const r of rows) {
+    s.calls += r.calls; s.promptTokens += r.p; s.cachedTokens += r.c; s.outputTokens += r.o; s.thinkingTokens += r.t;
+    s.searchQueries += r.q; s.costUsd += r.usd; s.unpriced += r.unpriced;
+    s.byPurpose.push({ purpose: r.purpose, calls: r.calls, tokens: r.p + r.o + r.t, costUsd: r.usd });
+  }
+  s.tokens = s.promptTokens + s.outputTokens + s.thinkingTokens;
+  s.byPurpose.sort((a, b) => b.costUsd - a.costUsd);
+  return s;
+}
+export const planUsage = (planId: number) => summarize("plan_id = ? AND run_id IS NULL", [planId]);
+export const runUsage = (runId: number) => summarize("run_id = ?", [runId]);
+export const accountUsageSince = (accountId: number, sinceIso: string) => summarize("account_id = ? AND created_at >= ?", [accountId, sinceIso]);
+export function runCosts(runIds: number[]): Record<number, number> {
+  if (!runIds.length) return {};
+  const rows = db.prepare(`SELECT run_id, SUM(COALESCE(cost_usd,0)) usd FROM ai_usage WHERE run_id IN (${runIds.map(() => "?").join(",")}) GROUP BY run_id`).all(...runIds) as any[];
+  return Object.fromEntries(rows.map((r) => [r.run_id, r.usd]));
+}
+export function planCosts(planIds: number[]): Record<number, number> {
+  if (!planIds.length) return {};
+  const rows = db.prepare(`SELECT plan_id, SUM(COALESCE(cost_usd,0)) usd FROM ai_usage WHERE run_id IS NULL AND plan_id IN (${planIds.map(() => "?").join(",")}) GROUP BY plan_id`).all(...planIds) as any[];
+  return Object.fromEntries(rows.map((r) => [r.plan_id, r.usd]));
 }

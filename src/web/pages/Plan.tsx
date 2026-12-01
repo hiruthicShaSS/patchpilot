@@ -8,6 +8,7 @@ import { api, type PlanDetail, type StepPreview } from "../api";
 import type { PlanQuestion, PlanStep } from "../../server/shared/types";
 import { Badge, Button, Card, Code, Diff, Empty, Field, RiskBadge, STEP_ICON, STEP_LABEL, Spinner, cx, inputCls, timeAgo } from "../ui";
 import { VersionPicker } from "../VersionPicker";
+import { AiCostBadge } from "../money";
 
 const SOURCE_KIND: Record<string, { label: string; tone: "ok" | "info" | "accent" | "muted" | "warn" }> = {
   github_release: { label: "release", tone: "ok" },
@@ -208,6 +209,7 @@ export function PlanPage() {
             <h1 className="truncate text-xl font-semibold tracking-tight">{isStack ? p.containerName : p.service ?? p.containerName}</h1>
             {isStack && <Badge tone="accent" icon={<Layers className="size-3" />}>stack plan · {p.targets?.length} services</Badge>}
             {plan && !p.planning && <RiskBadge risk={plan.risk} />}
+            {!p.planning && <AiCostBadge usage={p.aiUsage} label="Plan cost" />}
           </div>
           {isStack ? (
             <ul className="mt-2 space-y-1">

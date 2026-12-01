@@ -11,6 +11,7 @@ import type { Host } from "./host/host.js";
 import { config } from "./config.js";
 import { notify } from "./notify.js";
 import { learn } from "./memory.js";
+import { aiProfile } from "./llm/budget.js";
 import { log, redact } from "./log.js";
 
 export const runEvents = new EventEmitter();
@@ -164,7 +165,7 @@ async function proceed(runId: number, hostId: number, from: number) {
     updateRun(runId, { status: "succeeded", finished: true, state: ex.state });
     emit(runId, { type: "run", status: "succeeded" });
     void notify(accountId, rec.scope === "stack" ? `✅ ${rec.containerName}: ${(rec.targets ?? []).length} services upgraded` : `✅ ${rec.containerName} upgraded to ${rec.toTag}`, `PatchPilot run #${runId} succeeded.`);
-    void learn(accountId, found.container, `Run #${runId} SUCCEEDED: ${describe(rec)}.${l.failure ? "" : ""}\nSteps: ${ex.steps.map((s) => `${s.type}: ${s.title}`).join("; ")}`);
+    void learn(accountId, found.container, `Run #${runId} SUCCEEDED: ${describe(rec)}.\nSteps: ${ex.steps.map((s) => `${s.type}: ${s.title}`).join("; ")}`, { planId: rec.id, runId, success: true });
     finish(runId, hostId);
   } catch (e) {
     const failure = e instanceof StepFailure ? e : new StepFailure(from, "unknown", e as Error);
@@ -207,11 +208,12 @@ async function pause(runId: number, hostId: number, f: StepFailure, timeoutMin: 
 
   // Diagnose in the background; the UI shows it as soon as it's ready.
   const target = (step && found.stack.find((c) => c.name === step.container || c.service === step.service)) || found.container;
-  const settings = getSettings(accountId);
+  const profile = aiProfile(getSettings(accountId));
   const host = getHostById(hostId).host;
   const diag = await diagnose({
     host, helperImage: await helperImage(host), plan: ex.plan, step, error: f.message, target, stack: found.stack,
-    targets: rec.targets, key: getApiKey(accountId)?.key, model: settings.planModel,
+    targets: rec.targets, key: getApiKey(accountId)?.key, ...profile.diagnosis, always: profile.diagnoseAlways,
+    meter: { accountId, planId: rec.id, runId, purpose: "diagnosis" },
   });
   const v = validateFix(diag.fix, found.stack, `fix${attempts}_`);
   if (live.get(runId)?.failure !== failure) return; // decided while we were diagnosing
@@ -265,7 +267,7 @@ export function decide(runId: number, action: Decision, opts: { acknowledgeExec?
     for (const s of steps) l.stepStatus[s.id] = "pending";
     updateRun(runId, { steps: plan.steps, stepStatus: l.stepStatus });
     logLine({ stream: "info", line: `🛠 Applying fix: ${f.diagnosis?.fix?.explanation ?? ""}`, stepId: f.stepId });
-    void learn(l.accountId, l.found.container, `Run #${runId} (${describe(l.rec)}) failed at "${f.stepId}": ${f.error}. Diagnosis: ${f.diagnosis?.summary}. The user applied this fix: ${f.diagnosis?.fix?.explanation} (${steps.map((s) => `${s.type} ${s.url ?? ""} timeout=${s.timeoutSec ?? ""}`).join("; ")}).`);
+    void learn(l.accountId, l.found.container, `Run #${runId} (${describe(l.rec)}) failed at "${f.stepId}": ${f.error}. Diagnosis: ${f.diagnosis?.summary}. The user applied this fix: ${f.diagnosis?.fix?.explanation} (${steps.map((s) => `${s.type} ${s.url ?? ""} timeout=${s.timeoutSec ?? ""}`).join("; ")}).`, { planId: l.rec.id, runId });
   } else {
     logLine({ stream: "info", line: `↻ Retrying "${l.ex.steps[f.index]?.title ?? "final health check"}".`, stepId: f.stepId });
   }
@@ -301,7 +303,7 @@ async function doRollback(runId: number, hostId: number, reason: string) {
     emit(runId, { type: "run", status: "failed", error: rmsg });
     void notify(accountId, `❌ ${rec.containerName} rollback failed`, `Run #${runId}: ${rmsg}. Backups are in ${ex.state.backups[0]?.file.replace(/[^/\\]+$/, "") ?? "the backup directory"}.`);
   }
-  void learn(accountId, found.container, `Run #${runId} (${describe(rec)}) was ROLLED BACK. Reason: ${reason}\nLog excerpt:\n${runSummary(runId)}`);
+  void learn(accountId, found.container, `Run #${runId} (${describe(rec)}) was ROLLED BACK. Reason: ${reason}\nLog excerpt:\n${runSummary(runId)}`, { planId: rec.id, runId });
   finish(runId, hostId);
 }
 

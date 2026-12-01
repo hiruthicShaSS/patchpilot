@@ -15,6 +15,9 @@ import { listModels } from "./llm/gemini.js";
 import { getApiKey, getHostById, publicSettings, saveSettings, storeApiKey } from "./settings.js";
 import { previewPlan } from "./exec/preview.js";
 import { availableVersions } from "./versions/available.js";
+import { getRates } from "./currency.js";
+import { PRICING_SOURCE, SEARCH_FREE_PER_MONTH } from "./llm/pricing.js";
+import { accountUsageSince, planCosts, planUsage, runCosts, runUsage } from "./db.js";
 import { acceptAgent, hashToken, isAgentOnline, newAgentToken } from "./agent/hub.js";
 import type { HostInfo, MeResponse, RunEvent } from "./shared/types.js";
 
@@ -268,7 +271,19 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------- plans ----------
-  app.get("/api/plans", async (req) => listPlans(myHostIds(req), 200).map(({ evidence, plan, ...p }) => ({ ...p, risk: plan?.risk })));
+  app.get("/api/plans", async (req) => {
+    const plans = listPlans(myHostIds(req), 200);
+    const pc = planCosts(plans.map((p) => p.id));
+    return plans.map(({ evidence, plan, ...p }) => ({ ...p, risk: plan?.risk, aiCostUsd: pc[p.id] ?? 0 }));
+  });
+
+  // ---------- AI usage & cost ----------
+  app.get("/api/usage", async (req) => {
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+    return { month: accountUsageSince(acct(req), monthStart), monthStart, pricing: PRICING_SOURCE, searchFreePerMonth: SEARCH_FREE_PER_MONTH };
+  });
+  app.get("/api/rates", async () => getRates());
   app.post("/api/plans", async (req) => {
     const body = z.object({
       hostId: z.number().int(),
@@ -290,7 +305,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const p = ownPlan(req, id);
     const found = resolvePlanContainers(p);
     const run = listRuns([p.hostId], 500).find((r) => r.planId === id);
-    return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container, runId: run?.id };
+    return { ...p, planning: isPlanning(id) || p.status === "draft", phase: planPhase(id), container: found?.container, runId: run?.id, aiUsage: planUsage(id) };
   });
   app.get("/api/plans/:id/preview", async (req, reply) => {
     const p = ownPlan(req, idParam(req));
@@ -332,11 +347,20 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------- runs ----------
-  app.get("/api/runs", async (req) => listRuns(myHostIds(req), 200).map(({ steps, ...r }) => ({ ...r, stepCount: steps.length })));
+  app.get("/api/runs", async (req) => {
+    const runs = listRuns(myHostIds(req), 200);
+    const rc = runCosts(runs.map((r) => r.id));
+    const pc = planCosts([...new Set(runs.map((r) => r.planId))]);
+    // Total AI cost of a run = the plan it ran + what the run itself used (diagnosis, learning).
+    return runs.map(({ steps, ...r }) => ({ ...r, stepCount: steps.length, aiCostUsd: (pc[r.planId] ?? 0) + (rc[r.id] ?? 0) }));
+  });
   app.get("/api/runs/:id", async (req) => {
     const r = ownRun(req, idParam(req));
     const plan = getPlan(r.planId);
-    return { ...r, plan: plan && { id: plan.id, fromTag: plan.fromTag, toTag: plan.toTag, risk: plan.plan?.risk, summary: plan.plan?.summary }, logs: getRunLogs(r.id) };
+    return {
+      ...r, plan: plan && { id: plan.id, fromTag: plan.fromTag, toTag: plan.toTag, risk: plan.plan?.risk, summary: plan.plan?.summary }, logs: getRunLogs(r.id),
+      aiUsage: { plan: planUsage(r.planId), run: runUsage(r.id) },
+    };
   });
   app.post("/api/runs/:id/rollback", async (req) => rollbackRun(ownRun(req, idParam(req)).id));
   // A paused run: apply the proposed fix, retry the step, skip a check, or roll back.
@@ -377,6 +401,8 @@ export async function registerRoutes(app: FastifyInstance) {
       learning: z.boolean().optional(),
       onFailure: z.enum(["ask", "rollback"]).optional(),
       failureTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
+      aiMode: z.enum(["economy", "balanced", "thorough"]).optional(),
+      currency: z.string().regex(/^([A-Z]{3})?$/).optional(),
     }).parse(req.body);
     saveSettings(acct(req), body);
     return publicSettings(acct(req));

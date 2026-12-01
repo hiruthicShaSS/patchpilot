@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Host } from "../host/host.js";
 import type { ContainerInfo, Diagnosis, FailureFacts, PlanStep, PlanTargetInfo, UpgradePlan } from "../shared/types.js";
 import { FORBIDDEN, containerUrl, executableText } from "../plan/guards.js";
-import { generateJson } from "../llm/gemini.js";
+import { generateJson, type ThinkingLevel, type UsageMeter } from "../llm/gemini.js";
 import { stepJsonSchema, stepZ } from "../llm/schema.js";
 import { redact, log } from "../log.js";
 
@@ -61,7 +61,7 @@ export async function gatherFacts(host: Host, t: ContainerInfo, helperImage?: st
 export function heuristicDiagnosis(step: PlanStep | null, error: string, f: FailureFacts): Diagnosis {
   const base = { facts: f, confidence: "medium" as const };
   if (f.status === "exited" || f.status === "dead" || f.restarts > 2 || f.status === "restarting") {
-    return { ...base, cause: "crash", recommendation: "rollback", summary: `${f.container} is ${f.status}${f.exitCode ? ` (exit ${f.exitCode})` : ""}${f.restarts ? ` after ${f.restarts} restarts` : ""}. The new version doesn't start with this setup; check the log lines below.` };
+    return { ...base, cause: "crash", recommendation: "rollback", confidence: "high", summary: `${f.container} is ${f.status}${f.exitCode ? ` (exit ${f.exitCode})` : ""}${f.restarts ? ` after ${f.restarts} restarts` : ""}. The new version doesn't start with this setup; check the log lines below.` };
   }
   if (step?.type === "verify_http" && step.url) {
     let port = 0;
@@ -168,6 +168,9 @@ export function validateFix(fix: Diagnosis["fix"], stack: ContainerInfo[], idBas
 export async function diagnose(opts: {
   host: Host; plan: UpgradePlan; step: PlanStep | null; error: string; target: ContainerInfo; stack: ContainerInfo[];
   targets?: PlanTargetInfo[]; key?: string; model: string; helperImage?: string;
+  thinking?: ThinkingLevel; meter?: UsageMeter;
+  /** Ask the model even when the automatic diagnosis is confident (costs a call). */
+  always?: boolean;
 }): Promise<Diagnosis> {
   let facts: FailureFacts;
   try {
@@ -176,7 +179,8 @@ export async function diagnose(opts: {
     facts = { container: opts.target.name, status: "unknown", restarts: 0, exposedPorts: [], listeningPorts: [], stillLogging: false, logTail: [`(could not collect facts: ${(e as Error).message})`] };
   }
   const guess = heuristicDiagnosis(opts.step, opts.error, facts);
-  if (!opts.key) return guess;
+  // A confident automatic diagnosis with a ready fix needs no AI call.
+  if (!opts.key || (!opts.always && guess.confidence === "high" && (guess.fix || guess.recommendation === "rollback"))) return guess;
   try {
     const prompt = [
       `FAILED STEP: ${opts.step ? JSON.stringify(opts.step) : "final health check"}`,
@@ -188,7 +192,7 @@ export async function diagnose(opts: {
       `PLAN STEPS: ${opts.plan.steps.map((s) => `${s.id} ${s.type} ${s.title}`).join(" | ")}`,
       `A first automatic guess (may be wrong): ${guess.cause} / ${guess.recommendation}: ${guess.summary}`,
     ].join("\n\n");
-    const { data, model } = await generateJson<unknown>({ model: opts.model, system: DIAGNOSE_SYSTEM, prompt, schema: diagnosisSchema, key: opts.key, temperature: 0.1 });
+    const { data, model } = await generateJson<unknown>({ model: opts.model, system: DIAGNOSE_SYSTEM, prompt, schema: diagnosisSchema, key: opts.key, temperature: 0.1, thinking: opts.thinking, meter: opts.meter });
     const d = diagnosisZ.parse(data);
     return { ...d, fix: d.fix as Diagnosis["fix"], facts, model };
   } catch (e) {

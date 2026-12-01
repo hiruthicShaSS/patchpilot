@@ -5,6 +5,34 @@ import { api, subscribeRun, type RunDetail, type RunLogLine } from "../api";
 import type { StepStatus } from "../../server/shared/types";
 import { Badge, Button, Card, Empty, STEP_ICON, Spinner, StatusIcon, cx, duration } from "../ui";
 import { PausedPanel } from "../PausedPanel";
+import { UsageBreakdown, compactTokens, useMoney } from "../money";
+import type { UsageSummary } from "../api";
+import { Coins } from "lucide-react";
+
+/** Plan cost + what this run itself used (diagnosis, learning) = total AI cost of the upgrade. */
+function RunCost({ usage, planId }: { usage: { plan: UsageSummary; run: UsageSummary }; planId: number }) {
+  const { fmt } = useMoney();
+  const [open, setOpen] = useState(false);
+  const total = usage.plan.costUsd + usage.run.costUsd;
+  const tokens = usage.plan.tokens + usage.run.tokens;
+  return (
+    <div className="rounded-xl border border-line bg-panel">
+      <button onClick={() => setOpen(!open)} className="flex w-full flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2.5 text-left text-sm">
+        <span className="flex items-center gap-2 font-medium"><Coins className="size-4 text-info" /> AI cost</span>
+        <span className="text-muted">Plan <Link to={`/plans/${planId}`} className="text-fg tabular-nums hover:underline" onClick={(e) => e.stopPropagation()}>{fmt(usage.plan.costUsd)}</Link></span>
+        <span className="text-muted">+ this run <span className="text-fg tabular-nums">{fmt(usage.run.costUsd)}</span>{usage.run.calls === 0 && <span className="text-xs"> (no AI used)</span>}</span>
+        <span className="text-muted">= total <strong className="text-fg tabular-nums">{fmt(total)}</strong></span>
+        <span className="ml-auto text-xs text-muted">{compactTokens(tokens)} tokens · details</span>
+      </button>
+      {open && (
+        <div className="grid gap-4 border-t border-line p-4 text-xs md:grid-cols-2">
+          <div><p className="mb-1 font-medium">Plan</p>{usage.plan.calls ? <UsageBreakdown usage={usage.plan} /> : <p className="text-muted">No AI calls recorded for this plan.</p>}</div>
+          <div><p className="mb-1 font-medium">This run</p>{usage.run.calls ? <UsageBreakdown usage={usage.run} /> : <p className="text-muted">The run itself used no AI (no failures to diagnose).</p>}</div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
 const RUN_LABEL = { running: "Running", paused: "Needs your decision", rolling_back: "Rolling back", succeeded: "Succeeded", failed: "Failed", rolled_back: "Rolled back" } as const;
@@ -108,6 +136,8 @@ export function RunPage() {
         <div className="flex items-start gap-3 rounded-xl border border-bad/40 bg-bad/5 px-4 py-3 text-sm"><XCircle className="mt-0.5 size-5 shrink-0 text-bad" /><div><p className="font-medium text-bad">The run failed.</p>{run.error && <p className="mt-1 text-muted">{run.error}</p>}</div></div>
       )}
       {err && <p className="text-sm text-bad">{err}</p>}
+
+      {run.aiUsage && <RunCost usage={run.aiUsage} planId={run.planId} />}
 
       <div className="h-1.5 overflow-hidden rounded-full bg-panel-2">
         <div className={cx("h-full transition-all", run.status === "failed" ? "bg-bad" : run.status === "rolled_back" ? "bg-warn" : "bg-accent")} style={{ width: `${run.status === "succeeded" ? 100 : pct}%` }} />

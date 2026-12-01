@@ -293,6 +293,8 @@ export interface PublicSettings {
   onFailure: "ask" | "rollback";
   /** With "ask": roll back automatically if nobody decides within this many minutes (0 = wait forever). */
   failureTimeoutMinutes: number;
+  aiMode: "economy" | "balanced" | "thorough";
+  currency: string;
 }
 
 export interface AccountInfo {

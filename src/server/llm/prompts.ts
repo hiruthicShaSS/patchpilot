@@ -32,7 +32,7 @@ STACK UPGRADES (several targets in one plan): back up every stateful target firs
 
 STYLE: titles are short imperative phrases. "why" fields are one or two sentences. Keep the plan minimal: no redundant steps.`;
 
-export const REVIEWER_SYSTEM = `You are a senior SRE reviewing an automated upgrade plan before it runs against a production self-hosted server. You did not write the plan. Be strict and specific. Check every item:
+const REVIEWER_RULES = `REVIEW MODE (when the task says REVIEW): act as a senior SRE reviewing an automated upgrade plan before it runs against a production self-hosted server. You did not write the plan. Be strict and specific. Check every item:
 
 1. BACKUP: Is there a backup step before every destructive or data-affecting step (recreate/exec/restore on a stateful container)?
 2. DATABASE MAJOR: If a database image changes major version, does the plan dump, move to a NEW volume, restore, and keep risk at least manual_steps?
@@ -112,14 +112,21 @@ export interface AnswerContext {
   answers: Record<string, string>;
 }
 
-export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext; previous?: UpgradePlan; feedback?: string[]; user?: UserContext } = {}): string {
-  const parts = [
-    headline("Plan", ctx),
+/**
+ * The large, stable part of every planning prompt: setup, evidence and user context. It comes FIRST
+ * and is byte-identical across the plan, revision and review calls, so Gemini's implicit cache can
+ * bill the repeats at ~10% of the input price. Anything call-specific goes after it.
+ */
+function sharedContext(ctx: PlanContext, user?: UserContext): string {
+  return [
     `=== SETUP (facts discovered from the Docker host; env values are deliberately not included) ===\n${describeSetup(ctx)}`,
     `=== EVIDENCE (release notes and docs gathered between the versions) ===\n${describeEvidence(ctx.evidence)}`,
-  ];
-  const u = describeUser(opts.user);
-  if (u) parts.push(u);
+    describeUser(user) ?? "",
+  ].filter(Boolean).join("\n\n");
+}
+
+export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext; previous?: UpgradePlan; feedback?: string[]; user?: UserContext } = {}): string {
+  const parts = [sharedContext(ctx, opts.user)];
   if (opts.answers?.questions.length) {
     const lines = opts.answers.questions.map((q) => {
       const a = opts.answers!.answers[q.id];
@@ -129,18 +136,21 @@ export function plannerPrompt(ctx: PlanContext, opts: { answers?: AnswerContext;
     parts.push(`=== USER ANSWERS to earlier questions (keep the same question ids; do not ask again) ===\n${lines.join("\n")}`);
   }
   if (opts.previous && opts.feedback?.length) {
-    parts.push(`=== PREVIOUS PLAN ===\n${JSON.stringify(opts.previous, null, 2)}`);
-    parts.push(`=== REVIEW FEEDBACK — produce a corrected plan that fixes every point ===\n${opts.feedback.map((f) => `- ${f}`).join("\n")}`);
+    parts.push(`=== PREVIOUS PLAN ===\n${JSON.stringify(opts.previous)}`);
+    parts.push(`=== REVIEW FEEDBACK: produce a corrected plan that fixes every point ===\n${opts.feedback.map((f) => `- ${f}`).join("\n")}`);
   }
+  parts.push(`=== TASK: PLAN ===\n${headline("Plan", ctx)}`);
   return parts.join("\n\n");
 }
 
 export function reviewerPrompt(ctx: PlanContext, plan: UpgradePlan, user?: UserContext): string {
   return [
-    headline("Review the plan for", ctx),
-    `=== SETUP ===\n${describeSetup(ctx)}`,
-    `=== EVIDENCE ===\n${describeEvidence(ctx.evidence)}`,
-    describeUser(user) ?? "",
-    `=== PLAN UNDER REVIEW ===\n${JSON.stringify(plan, null, 2)}`,
-  ].filter(Boolean).join("\n\n");
+    sharedContext(ctx, user),
+    `=== PLAN UNDER REVIEW ===\n${JSON.stringify(plan)}`,
+    `=== TASK: REVIEW ===\n${headline("Review the plan for", ctx)} Follow the REVIEW checklist.`,
+  ].join("\n\n");
 }
+
+/** One system instruction for planning and reviewing: identical prefixes let Gemini cache them. */
+export const PLANNING_SYSTEM = `${PLANNER_SYSTEM}\n\n${REVIEWER_RULES}`;
+export const REVIEWER_SYSTEM = PLANNING_SYSTEM;
