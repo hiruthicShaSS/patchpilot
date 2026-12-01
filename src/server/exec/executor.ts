@@ -34,13 +34,18 @@ export interface RunState {
   dataTouched: string[];
   /** Volumes that were swapped out (the old one was left untouched). */
   swappedVolumes: string[];
+  /**
+   * The exact image each service ran before the upgrade (by ID). Floating tags like :latest move when
+   * pulled, so rollback re-points the tag at this ID instead of trusting the tag.
+   */
+  previousImages: Record<string, { ref: string; id: string }>;
   rollbackAvailable: boolean;
 }
 
 /** Works for both Windows and POSIX paths (backups may live on an agent's Linux machine). */
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
-export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], rollbackAvailable: false });
+export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], previousImages: {}, rollbackAvailable: false });
 
 export interface ExecutorDeps {
   host: Host;
@@ -69,13 +74,23 @@ const ANSWER_RE = /\{\{answer:([\w-]+)\}\}/g;
 
 export class StepError extends Error {}
 
+/** A step failed; `index` is where to resume (plan.steps.length = the final health check). */
+export class StepFailure extends Error {
+  constructor(readonly index: number, readonly stepId: string, readonly cause: Error) {
+    super(cause.message);
+  }
+}
+
+/** How long a health check keeps waiting past its timeout while the app is visibly still starting. */
+const MAX_EXTRA_WAIT_SEC = 600;
+
 export class Executor {
   state: RunState;
   private compose: string[] | null = null;
   private sleep: (ms: number) => Promise<void>;
 
   constructor(private d: ExecutorDeps) {
-    this.state = d.state ?? emptyState();
+    this.state = { ...emptyState(), ...(d.state ?? {}) };
     this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
@@ -163,13 +178,24 @@ export class Executor {
   }
 
   // ---------- run ----------
-  async run(): Promise<void> {
+  get steps(): PlanStep[] {
+    return this.d.plan.steps;
+  }
+
+  /** The plan being executed (fixes chosen during a pause are spliced into its steps). */
+  get plan(): UpgradePlan {
+    return this.d.plan;
+  }
+
+  /** Run the plan from step `from` (resuming after a pause). Throws StepFailure on the first failing step. */
+  async run(from = 0): Promise<void> {
     // Defence in depth: refuse anything destructive even if the plan was tampered with after validation.
     for (const s of this.d.plan.steps) {
       const text = executableText(s);
-      for (const [re, why] of FORBIDDEN) if (re.test(text)) throw new StepError(`Refusing step ${s.id}: it ${why}`);
+      for (const [re, why] of FORBIDDEN) if (re.test(text)) throw new StepFailure(this.d.plan.steps.indexOf(s), s.id, new StepError(`Refusing step ${s.id}: it ${why}`));
     }
-    for (const s of this.d.plan.steps) {
+    for (let i = from; i < this.d.plan.steps.length; i++) {
+      const s = this.d.plan.steps[i]!;
       this.d.setStep(s.id, "running");
       this.info(`▶ ${s.title}`, s.id);
       try {
@@ -179,11 +205,21 @@ export class Executor {
       } catch (e) {
         this.d.setStep(s.id, "failed");
         this.d.log({ stream: "error", line: (e as Error).message, stepId: s.id });
-        throw e;
+        this.d.saveState(this.state);
+        throw new StepFailure(i, s.id, e as Error);
       }
       this.d.saveState(this.state);
     }
-    // Final health check from the plan (skipped when the last step already verified a single target).
+    try {
+      await this.finalCheck();
+    } catch (e) {
+      this.d.log({ stream: "error", line: (e as Error).message, stepId: "health" });
+      throw new StepFailure(this.d.plan.steps.length, "health", e as Error);
+    }
+  }
+
+  /** Final health check from the plan (skipped when the last step already verified a single target). */
+  private async finalCheck() {
     const hc = this.d.plan.healthCheck;
     const targets = this.d.targets?.length ? this.d.targets : [this.d.container];
     const lastStep = this.d.plan.steps.at(-1);
@@ -196,6 +232,31 @@ export class Executor {
     this.info(targets.length > 1 ? `All steps completed and all ${targets.length} services are healthy.` : "All steps completed and the service is healthy.");
   }
 
+  /** Remember the exact image a service runs before PatchPilot changes it (once per run). */
+  private async rememberImage(t: ContainerInfo) {
+    if (!t.service || this.state.previousImages[t.service]) return;
+    const info = await this.inspect(await this.containerFor(t));
+    if (info?.Image && info.Config?.Image) {
+      this.state.previousImages[t.service] = { ref: info.Config.Image, id: info.Image };
+      this.d.saveState(this.state);
+    }
+  }
+
+  /**
+   * Is the container still busy starting up (running, not restarting, still writing logs)?
+   * Returns the latest log line if so. Used to wait past a health check's timeout for slow
+   * starts such as database migrations.
+   */
+  private async stillStarting(name: string, restartsAtStart: number): Promise<string | null> {
+    const info = await this.inspect(name);
+    const st = info?.State;
+    if (!st || st.Status !== "running" || (info.RestartCount ?? 0) !== restartsAtStart) return null;
+    if (st.Health?.Status === "starting") return "Docker health check is still in its start period";
+    const r = await this.d.host.run(["docker", "logs", "--since", "30s", "--tail", "1", name]);
+    const line = (r.stdout + r.stderr).trim().split("\n").pop();
+    return line ? line.slice(0, 160) : null;
+  }
+
   async runStep(s: PlanStep): Promise<void> {
     switch (s.type) {
       case "backup":
@@ -204,11 +265,13 @@ export class Executor {
         return this.editCompose(s);
       case "pull": {
         const t = this.target(s);
+        await this.rememberImage(t);
         await this.must([...(await this.composeCmd()), "pull", t.service!], s.id, "Pull");
         return;
       }
       case "recreate": {
         const t = this.target(s);
+        await this.rememberImage(t);
         this.state.rollbackAvailable = true;
         if (!this.state.recreated.includes(t.service!)) this.state.recreated.push(t.service!);
         if (t.stateful.kind && !this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
@@ -357,11 +420,20 @@ export class Executor {
 
   // ---------- health ----------
   async waitHealthy(t: ContainerInfo, timeoutSec: number, stepId: string) {
-    const deadline = Date.now() + timeoutSec * 1000;
+    let deadline = Date.now() + timeoutSec * 1000;
+    const hardLimit = deadline + MAX_EXTRA_WAIT_SEC * 1000;
     let stableSince = 0;
     let lastRestarts = -1;
     const poll = this.d.pollMs ?? 2000;
-    while (Date.now() < deadline) {
+    for (;;) {
+      if (Date.now() >= deadline) {
+        // Past the timeout: keep waiting while the app is visibly still starting (migrations etc.).
+        const name = await this.containerFor(t);
+        const busy = Date.now() < hardLimit ? await this.stillStarting(name, Math.max(0, lastRestarts)) : null;
+        if (!busy) break;
+        deadline = Math.min(hardLimit, Date.now() + 60_000);
+        this.info(`${name} is still starting, waiting longer (latest log: ${busy})`, stepId);
+      }
       const name = await this.containerFor(t);
       const info = await this.inspect(name);
       const st = info?.State;
@@ -390,10 +462,18 @@ export class Executor {
 
   /** HTTP check from inside the container's network namespace, so localhost URLs work without published ports. */
   async verifyHttp(t: ContainerInfo, url: string, expect: number, timeoutSec: number, stepId: string) {
-    const deadline = Date.now() + timeoutSec * 1000;
+    let deadline = Date.now() + timeoutSec * 1000;
+    const hardLimit = deadline + MAX_EXTRA_WAIT_SEC * 1000;
     let last = "";
-    while (Date.now() < deadline) {
+    const restartsAtStart = (await this.inspect(await this.containerFor(t)))?.RestartCount ?? 0;
+    for (;;) {
       const name = await this.containerFor(t);
+      if (Date.now() >= deadline) {
+        const busy = Date.now() < hardLimit ? await this.stillStarting(name, restartsAtStart) : null;
+        if (!busy) break;
+        deadline = Math.min(hardLimit, Date.now() + 60_000);
+        this.info(`${name} is still starting (${last || "no response yet"}), waiting longer (latest log: ${busy})`, stepId);
+      }
       const r = await this.d.host.run(["docker", "run", "--rm", "--network", `container:${name}`, this.d.helperImage,
         "wget", "-q", "-S", "-O", "/dev/null", "-T", "10", url], { timeoutMs: 30000 });
       const m = /HTTP\/[\d.]+\s+(\d{3})/g;
@@ -405,6 +485,7 @@ export class Executor {
     }
     throw new StepError(`${url} did not return ${expect} within ${timeoutSec}s (last: ${last})`);
   }
+
 
   // ---------- restore ----------
   private async restore(s: PlanStep) {
@@ -462,12 +543,33 @@ export class Executor {
       this.info(`Restored ${b.volume} from ${basename(b.file)}`, rid);
       if (t.service && !services.includes(t.service)) services.push(t.service);
     }
+    // Floating tags (:latest, :16) were moved by the pull. Point each tag back at the exact image the
+    // service ran before, so recreating really starts the previous version.
+    for (const [svc, prev] of Object.entries(this.state.previousImages ?? {})) {
+      if (!services.includes(svc)) continue;
+      await this.must(["docker", "tag", prev.id, prev.ref], rid, `Re-tag previous ${svc} image`);
+      this.info(`${prev.ref} points at the previous image again (${prev.id.slice(7, 19)}).`, rid);
+    }
     if (services.length) {
       await this.must([...(await this.composeCmd()), "up", "-d", "--no-deps", ...services], rid, "Recreate previous version");
+      const wrong: string[] = [];
       for (const svc of services) {
         const t = this.d.stack.find((c) => c.service === svc);
-        if (t) await this.waitHealthy(t, Math.max(60, this.d.plan.healthCheck.timeoutSec), rid);
+        if (!t) continue;
+        await this.waitHealthy(t, Math.max(60, this.d.plan.healthCheck.timeoutSec), rid);
+        const prev = this.state.previousImages?.[svc];
+        if (prev) {
+          const info = await this.inspect(await this.containerFor(t));
+          const running = info?.Image;
+          if (running === prev.id) this.info(`${svc} is back on its previous image (${prev.id.slice(7, 19)}).`, rid);
+          else if (info?.Config?.Image && info.Config.Image !== prev.ref) {
+            // The compose file and the running container had drifted before the upgrade (e.g. someone ran a
+            // different tag by hand). We restored what the compose file says; say so instead of failing.
+            this.d.log({ stream: "error", line: `Note: ${svc} now runs ${info.Config.Image} as your compose file specifies, but before the upgrade it was running ${prev.ref}. They had drifted apart; check which one you want.`, stepId: rid });
+          } else wrong.push(`${svc} runs ${String(running).slice(7, 19)}, expected ${prev.id.slice(7, 19)}`);
+        }
       }
+      if (wrong.length) throw new StepError(`Rollback recreated the services but not on their previous images: ${wrong.join("; ")}`);
     }
     this.state.rollbackAvailable = false;
     this.d.saveState(this.state);

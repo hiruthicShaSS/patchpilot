@@ -10,7 +10,7 @@ import {
 } from "./db.js";
 import { isScanning, scan } from "./scanner.js";
 import { answerPlan, findContainer, isPlanning, planPhase, rejectPlan, resolvePlanContainers, runPlanning, startPlan, startStackPlan } from "./plan/planner.js";
-import { activeRunId, approveAndRun, rollbackRun, runEvents } from "./runs.js";
+import { activeRunId, approveAndRun, decide, rollbackRun, runEvents } from "./runs.js";
 import { listModels } from "./llm/gemini.js";
 import { getApiKey, getHostById, publicSettings, saveSettings, storeApiKey } from "./settings.js";
 import { previewPlan } from "./exec/preview.js";
@@ -339,6 +339,12 @@ export async function registerRoutes(app: FastifyInstance) {
     return { ...r, plan: plan && { id: plan.id, fromTag: plan.fromTag, toTag: plan.toTag, risk: plan.plan?.risk, summary: plan.plan?.summary }, logs: getRunLogs(r.id) };
   });
   app.post("/api/runs/:id/rollback", async (req) => rollbackRun(ownRun(req, idParam(req)).id));
+  // A paused run: apply the proposed fix, retry the step, skip a check, or roll back.
+  app.post("/api/runs/:id/decision", async (req) => {
+    const r = ownRun(req, idParam(req));
+    const body = z.object({ action: z.enum(["fix", "retry", "skip", "rollback"]), acknowledgeExec: z.boolean().optional() }).parse(req.body);
+    return decide(r.id, body.action, { acknowledgeExec: body.acknowledgeExec });
+  });
   app.get("/api/runs/:id/events", (req, reply) => {
     const r = ownRun(req, idParam(req));
     const after = Number((req.query as { after?: string }).after ?? -1);
@@ -369,6 +375,8 @@ export async function registerRoutes(app: FastifyInstance) {
       exclude: z.array(z.string().max(200)).max(100).optional(),
       aboutYou: z.string().max(4000).optional(),
       learning: z.boolean().optional(),
+      onFailure: z.enum(["ask", "rollback"]).optional(),
+      failureTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
     }).parse(req.body);
     saveSettings(acct(req), body);
     return publicSettings(acct(req));

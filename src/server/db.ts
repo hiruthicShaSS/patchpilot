@@ -179,18 +179,19 @@ function rowToRun(r: any): RunRecord {
   return {
     id: r.id, hostId: r.host_id, planId: r.plan_id, containerName: r.container_name, status: r.status, startedAt: r.started_at,
     finishedAt: r.finished_at ?? undefined, stepStatus: j(r.step_status, {}), steps: j(r.steps, []),
-    error: r.error ?? undefined, rollbackAvailable: Boolean(state.rollbackAvailable),
+    error: r.error ?? undefined, rollbackAvailable: Boolean(state.rollbackAvailable), failure: state.failure ?? undefined,
   };
 }
 export function createRun(hostId: number, planId: number, containerName: string, steps: unknown[], stepStatus: Record<string, string>): number {
   return Number(db.prepare(`INSERT INTO runs (host_id, plan_id, container_name, status, started_at, step_status, steps)
     VALUES (?, ?, ?, 'running', ?, ?, ?)`).run(hostId, planId, containerName, now(), JSON.stringify(stepStatus), JSON.stringify(steps)).lastInsertRowid);
 }
-export function updateRun(id: number, patch: Partial<{ status: RunRecord["status"]; stepStatus: RunRecord["stepStatus"]; state: unknown; error: string | null; finished: boolean }>) {
+export function updateRun(id: number, patch: Partial<{ status: RunRecord["status"]; stepStatus: RunRecord["stepStatus"]; state: unknown; error: string | null; finished: boolean; steps: unknown[] }>) {
   const sets: string[] = [];
   const vals: any[] = [];
   if (patch.status) { sets.push("status = ?"); vals.push(patch.status); }
   if (patch.stepStatus) { sets.push("step_status = ?"); vals.push(JSON.stringify(patch.stepStatus)); }
+  if (patch.steps) { sets.push("steps = ?"); vals.push(JSON.stringify(patch.steps)); }
   if (patch.state !== undefined) { sets.push("state = ?"); vals.push(JSON.stringify(patch.state)); }
   if (patch.error !== undefined) { sets.push("error = ?"); vals.push(patch.error); }
   if (patch.finished) { sets.push("finished_at = ?"); vals.push(now()); }
@@ -211,10 +212,10 @@ export function listRuns(hostIds: number[], limit = 100): RunRecord[] {
   return (db.prepare(`SELECT * FROM runs WHERE host_id IN (${hostIds.map(() => "?").join(",")}) ORDER BY id DESC LIMIT ?`).all(...hostIds, limit) as any[]).map(rowToRun);
 }
 export function markInterruptedRuns() {
-  db.prepare("UPDATE runs SET status = 'failed', error = 'PatchPilot restarted while this run was in progress', finished_at = ? WHERE status IN ('running','rolling_back')").run(now());
+  db.prepare("UPDATE runs SET status = 'failed', error = 'PatchPilot restarted while this run was in progress. Backups and the rollback state are kept: use Roll back if needed.', finished_at = ? WHERE status IN ('running','rolling_back','paused')").run(now());
 }
 export function appendRunLog(runId: number, l: RunLogLine) {
-  db.prepare("INSERT INTO run_logs (run_id, seq, ts, step_id, stream, line) VALUES (?, ?, ?, ?, ?, ?)").run(
+  db.prepare("INSERT OR IGNORE INTO run_logs (run_id, seq, ts, step_id, stream, line) VALUES (?, ?, ?, ?, ?, ?)").run(
     runId, l.seq, l.ts, l.stepId ?? null, l.stream, l.line);
 }
 export function getRunLogs(runId: number, afterSeq = -1): RunLogLine[] {

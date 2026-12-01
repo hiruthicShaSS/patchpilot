@@ -3,7 +3,7 @@ import { STEP_TYPES } from "../shared/types.js";
 
 const str = (description: string) => ({ type: "string", description });
 
-const stepJsonSchema = {
+export const stepJsonSchema = {
   type: "object",
   properties: {
     id: str("Short unique id like s1, s2 (rollback steps: r1, r2)."),
@@ -115,7 +115,7 @@ export const reviewJsonSchema = {
   required: ["verdict", "suggestedRisk", "issues"],
 };
 
-const stepZ = z.object({
+export const stepZ = z.object({
   id: z.string().min(1).max(40),
   type: z.enum(STEP_TYPES),
   title: z.string().min(1),

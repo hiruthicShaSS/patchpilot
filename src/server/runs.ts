@@ -2,10 +2,11 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import { appendRunLog, createRun, getPlan, getRun, getRunLogs, getRunState, maxRunLogSeq, updatePlan, updateRun } from "./db.js";
-import type { RunEvent, RunLogLine, RunRecord, StepStatus } from "./shared/types.js";
-import { Executor, emptyState, type RunState } from "./exec/executor.js";
+import type { PlanRecord, RunEvent, RunFailure, RunLogLine, RunRecord, StepStatus } from "./shared/types.js";
+import { Executor, StepFailure, emptyState, type RunState } from "./exec/executor.js";
+import { diagnose, validateFix } from "./exec/diagnose.js";
 import { getAnswers, resolvePlanContainers } from "./plan/planner.js";
-import { getHostById, getSettings } from "./settings.js";
+import { getApiKey, getHostById, getSettings } from "./settings.js";
 import type { Host } from "./host/host.js";
 import { config } from "./config.js";
 import { notify } from "./notify.js";
@@ -40,13 +41,24 @@ function emit(runId: number, ev: RunEvent) {
   runEvents.emit(`run:${runId}`, ev);
 }
 
-function makeLogger(runId: number) {
+type Logger = (l: Omit<RunLogLine, "seq" | "ts">) => void;
+/** One logger (and one line counter) per run, shared by the executor and decisions. */
+const loggers = new Map<number, Logger>();
+function makeLogger(runId: number): Logger {
+  const existing = loggers.get(runId);
+  if (existing) return existing;
   let seq = maxRunLogSeq(runId);
-  return (l: Omit<RunLogLine, "seq" | "ts">) => {
+  const logger: Logger = (l) => {
     const line: RunLogLine = { ...l, line: redact(l.line).slice(0, 4000), seq: ++seq, ts: new Date().toISOString() };
-    appendRunLog(runId, line);
+    try {
+      appendRunLog(runId, line);
+    } catch (e) {
+      log.warn(`Could not store a log line for run ${runId}`, e);
+    }
     emit(runId, { type: "log", line });
   };
+  loggers.set(runId, logger);
+  return logger;
 }
 
 export interface ApproveOptions {
@@ -99,68 +111,213 @@ function runSummary(runId: number): string {
   return getRunLogs(runId).filter((l) => l.stream !== "stdout").slice(-60).map((l) => `[${l.stepId ?? ""}] ${l.line}`).join("\n");
 }
 
+interface Live {
+  ex: Executor;
+  accountId: number;
+  found: NonNullable<ReturnType<typeof resolvePlanContainers>>;
+  rec: PlanRecord;
+  stepStatus: Record<string, StepStatus>;
+  setStep: (id: string, s: StepStatus) => void;
+  failure?: RunFailure;
+  timer?: NodeJS.Timeout;
+}
+/** Runs that are executing or paused, kept in memory so a paused run can resume where it stopped. */
+const live = new Map<number, Live>();
+
+function describe(rec: PlanRecord) {
+  return rec.scope === "stack"
+    ? `stack ${rec.containerName}: ${(rec.targets ?? []).map((t) => `${t.service ?? t.containerName} ${t.fromTag} → ${t.toTag}`).join(", ")}`
+    : `${rec.containerName} ${rec.fromTag} → ${rec.toTag}`;
+}
+
+function saveFailure(runId: number, l: Live, failure: RunFailure | undefined) {
+  l.failure = failure;
+  updateRun(runId, { state: { ...l.ex.state, failure } });
+  if (failure) emit(runId, { type: "failure", failure });
+}
+
 async function execute(runId: number, planId: number, hostId: number, stepStatus: Record<string, StepStatus>) {
   const setStep = (id: string, status: StepStatus) => {
     stepStatus[id] = status;
     updateRun(runId, { stepStatus });
     emit(runId, { type: "step", stepId: id, status });
   };
-  let ctx: Awaited<ReturnType<typeof makeExecutor>> | null = null;
   try {
-    ctx = await makeExecutor(runId, planId, hostId, undefined, setStep);
+    const ctx = await makeExecutor(runId, planId, hostId, undefined, setStep);
+    live.set(runId, { ...ctx, stepStatus, setStep });
   } catch (e) {
     updateRun(runId, { status: "failed", error: (e as Error).message, finished: true });
     emit(runId, { type: "run", status: "failed", error: (e as Error).message });
     activeRuns.delete(hostId);
     return;
   }
-  const { ex, accountId, found, rec } = ctx;
-  const logLine = makeLogger(runId);
-  const what = rec.scope === "stack" ? `stack ${rec.containerName}: ${(rec.targets ?? []).map((t) => `${t.service ?? t.containerName} ${t.fromTag} → ${t.toTag}`).join(", ")}` : `${rec.containerName} ${rec.fromTag} → ${rec.toTag}`;
+  await proceed(runId, hostId, 0);
+}
+
+/** Run (or resume) from step `from`; on failure either pause for a decision or roll back. */
+async function proceed(runId: number, hostId: number, from: number) {
+  const l = live.get(runId)!;
+  const { ex, accountId, found, rec } = l;
   try {
-    await ex.run();
+    await ex.run(from);
+    saveFailure(runId, l, undefined);
     updateRun(runId, { status: "succeeded", finished: true, state: ex.state });
     emit(runId, { type: "run", status: "succeeded" });
     void notify(accountId, rec.scope === "stack" ? `✅ ${rec.containerName}: ${(rec.targets ?? []).length} services upgraded` : `✅ ${rec.containerName} upgraded to ${rec.toTag}`, `PatchPilot run #${runId} succeeded.`);
-    void learn(accountId, found.container, `Run #${runId} SUCCEEDED: ${what}.\nSteps: ${rec.plan!.steps.map((s) => `${s.type}: ${s.title}`).join("; ")}`);
+    void learn(accountId, found.container, `Run #${runId} SUCCEEDED: ${describe(rec)}.${l.failure ? "" : ""}\nSteps: ${ex.steps.map((s) => `${s.type}: ${s.title}`).join("; ")}`);
+    finish(runId, hostId);
   } catch (e) {
-    const msg = (e as Error).message;
-    log.error(`Run ${runId} failed`, e);
-    if (ex.state.rollbackAvailable) {
-      updateRun(runId, { status: "rolling_back", error: msg });
-      emit(runId, { type: "run", status: "rolling_back", error: msg });
-      try {
-        await ex.rollback(msg);
-        for (const [id, st] of Object.entries(stepStatus)) {
-          if (st === "ok") stepStatus[id] = "rolled_back";
-          else if (st === "pending") stepStatus[id] = "skipped";
-        }
-        updateRun(runId, { status: "rolled_back", stepStatus, finished: true, state: ex.state });
-        emit(runId, { type: "run", status: "rolled_back", error: msg });
-        void notify(accountId, `↩ ${rec.containerName} upgrade rolled back`, `Run #${runId} failed (${msg}) and PatchPilot restored the previous version.`);
-      } catch (re) {
-        const rmsg = `${msg}; ROLLBACK ALSO FAILED: ${(re as Error).message}`;
-        logLine({ stream: "error", line: rmsg, stepId: "rollback" });
-        updateRun(runId, { status: "failed", error: rmsg, finished: true, state: ex.state });
-        emit(runId, { type: "run", status: "failed", error: rmsg });
-        void notify(accountId, `❌ ${rec.containerName} upgrade failed and rollback failed`, `Run #${runId}: ${rmsg}. Backups are in ${ex.state.backups[0]?.file.replace(/[^/\\]+$/, "") ?? "the backup directory"}.`);
-      }
-    } else {
-      for (const [id, st] of Object.entries(stepStatus)) if (st === "pending") stepStatus[id] = "skipped";
-      updateRun(runId, { status: "failed", error: msg, stepStatus, finished: true, state: ex.state });
-      emit(runId, { type: "run", status: "failed", error: msg });
-      void notify(accountId, `❌ ${rec.containerName} upgrade failed`, `Run #${runId}: ${msg}. Nothing was changed.`);
+    const failure = e instanceof StepFailure ? e : new StepFailure(from, "unknown", e as Error);
+    log.error(`Run ${runId} failed at ${failure.stepId}`, failure.cause);
+    const settings = getSettings(accountId);
+    if (!ex.state.rollbackAvailable) {
+      // Nothing was changed yet (e.g. a backup failed): just stop.
+      for (const [id, st] of Object.entries(l.stepStatus)) if (st === "pending") l.stepStatus[id] = "skipped";
+      updateRun(runId, { status: "failed", error: failure.message, stepStatus: l.stepStatus, finished: true, state: ex.state });
+      emit(runId, { type: "run", status: "failed", error: failure.message });
+      void notify(accountId, `❌ ${rec.containerName} upgrade failed`, `Run #${runId}: ${failure.message}. Nothing was changed.`);
+      finish(runId, hostId);
+      return;
     }
-    void learn(accountId, found.container, `Run #${runId} FAILED: ${what}.\nError: ${msg}\nLog excerpt:\n${runSummary(runId)}`);
-  } finally {
-    activeRuns.delete(hostId);
+    if (settings.onFailure === "rollback") return void doRollback(runId, hostId, failure.message);
+    await pause(runId, hostId, failure, settings.failureTimeoutMinutes);
   }
 }
 
-/** Manual rollback of a finished run (the "Roll back" button). */
+/** Stop at the failed step, diagnose it, and wait for the user (rolls back on its own after a timeout). */
+async function pause(runId: number, hostId: number, f: StepFailure, timeoutMin: number) {
+  const l = live.get(runId)!;
+  const { ex, accountId, found, rec } = l;
+  const step = f.index < ex.steps.length ? ex.steps[f.index]! : null;
+  const attempts = (l.failure?.stepId === f.stepId ? l.failure.attempts : 0) + 1;
+  const deadline = timeoutMin > 0 ? new Date(Date.now() + timeoutMin * 60_000).toISOString() : undefined;
+  const failure: RunFailure = {
+    stepId: f.stepId, index: f.index, error: f.message, at: new Date().toISOString(), deadline,
+    canSkip: !step || step.type === "verify_http" || step.type === "wait_healthy", attempts,
+  };
+  updateRun(runId, { status: "paused", error: f.message });
+  saveFailure(runId, l, failure);
+  emit(runId, { type: "run", status: "paused", error: f.message });
+  void notify(accountId, `⏸ ${rec.containerName} upgrade paused`, `Run #${runId} stopped at "${step?.title ?? "final health check"}": ${f.message}\nPatchPilot is diagnosing it. Open the run to fix, retry, skip or roll back${deadline ? ` (automatic rollback in ${timeoutMin} min)` : ""}.`);
+  if (deadline) {
+    l.timer = setTimeout(() => {
+      if (live.get(runId)?.failure) void doRollback(runId, hostId, `No decision within ${timeoutMin} minutes after: ${f.message}`);
+    }, timeoutMin * 60_000);
+  }
+
+  // Diagnose in the background; the UI shows it as soon as it's ready.
+  const target = (step && found.stack.find((c) => c.name === step.container || c.service === step.service)) || found.container;
+  const settings = getSettings(accountId);
+  const host = getHostById(hostId).host;
+  const diag = await diagnose({
+    host, helperImage: await helperImage(host), plan: ex.plan, step, error: f.message, target, stack: found.stack,
+    targets: rec.targets, key: getApiKey(accountId)?.key, model: settings.planModel,
+  });
+  const v = validateFix(diag.fix, found.stack, `fix${attempts}_`);
+  if (live.get(runId)?.failure !== failure) return; // decided while we were diagnosing
+  saveFailure(runId, l, { ...failure, diagnosis: diag, fixSteps: v.steps.length ? v.steps : undefined, fixProblems: v.problems.length ? v.problems : undefined });
+}
+
+export type Decision = "fix" | "retry" | "skip" | "rollback";
+
+/** Apply the user's decision for a paused run. */
+export function decide(runId: number, action: Decision, opts: { acknowledgeExec?: boolean } = {}): RunRecord {
+  const l = live.get(runId);
+  const run = getRun(runId);
+  if (!l || !run || run.status !== "paused" || !l.failure) throw new Error("This run is not waiting for a decision.");
+  const f = l.failure;
+  const logLine = makeLogger(runId);
+  if (action === "rollback") {
+    clearTimeout(l.timer);
+    void doRollback(runId, run.hostId, `You chose to roll back after: ${f.error}`);
+    return getRun(runId)!;
+  }
+  let from = f.index;
+  if (action === "skip") {
+    if (!f.canSkip) throw new Error("Only checks can be skipped.");
+    if (f.stepId !== "health") l.setStep(f.stepId, "skipped");
+    logLine({ stream: "info", line: `⏭ You skipped "${f.stepId === "health" ? "final health check" : l.ex.steps[f.index]?.title}" and continued.`, stepId: f.stepId });
+    from = f.index + 1;
+    if (f.stepId === "health") {
+      // Skipping the final check finishes the run.
+      clearTimeout(l.timer);
+      saveFailure(runId, l, undefined);
+      updateRun(runId, { status: "succeeded", finished: true, error: null });
+      emit(runId, { type: "run", status: "succeeded" });
+      finish(runId, run.hostId);
+      return getRun(runId)!;
+    }
+  } else if (action === "fix") {
+    const steps = f.fixSteps;
+    if (!steps?.length) throw new Error("There is no validated fix to apply. Retry, skip or roll back instead.");
+    if (steps.some((s) => s.type === "exec") && !opts.acknowledgeExec) throw new Error("The fix runs a command inside a container; confirm you reviewed it.");
+    const replace = f.diagnosis?.fix?.replaceStep ? 1 : 0;
+    const plan = l.ex.plan;
+    if (f.index < plan.steps.length) {
+      // The fix's last step replaces the failed one when the diagnosis said "replace"; others go before it.
+      if (replace) l.setStep(f.stepId, "skipped");
+      plan.steps.splice(f.index + replace, 0, ...steps);
+      from = f.index + replace;
+    } else {
+      plan.steps.push(...steps);
+      from = plan.steps.length - steps.length;
+    }
+    for (const s of steps) l.stepStatus[s.id] = "pending";
+    updateRun(runId, { steps: plan.steps, stepStatus: l.stepStatus });
+    logLine({ stream: "info", line: `🛠 Applying fix: ${f.diagnosis?.fix?.explanation ?? ""}`, stepId: f.stepId });
+    void learn(l.accountId, l.found.container, `Run #${runId} (${describe(l.rec)}) failed at "${f.stepId}": ${f.error}. Diagnosis: ${f.diagnosis?.summary}. The user applied this fix: ${f.diagnosis?.fix?.explanation} (${steps.map((s) => `${s.type} ${s.url ?? ""} timeout=${s.timeoutSec ?? ""}`).join("; ")}).`);
+  } else {
+    logLine({ stream: "info", line: `↻ Retrying "${l.ex.steps[f.index]?.title ?? "final health check"}".`, stepId: f.stepId });
+  }
+  clearTimeout(l.timer);
+  saveFailure(runId, l, undefined);
+  updateRun(runId, { status: "running", error: null });
+  emit(runId, { type: "run", status: "running" });
+  void proceed(runId, run.hostId, from);
+  return getRun(runId)!;
+}
+
+async function doRollback(runId: number, hostId: number, reason: string) {
+  const l = live.get(runId);
+  if (!l) return;
+  clearTimeout(l.timer);
+  saveFailure(runId, l, undefined);
+  const { ex, accountId, rec, found } = l;
+  updateRun(runId, { status: "rolling_back", error: reason });
+  emit(runId, { type: "run", status: "rolling_back", error: reason });
+  try {
+    await ex.rollback(reason);
+    for (const [id, st] of Object.entries(l.stepStatus)) {
+      if (st === "ok") l.stepStatus[id] = "rolled_back";
+      else if (st === "pending") l.stepStatus[id] = "skipped";
+    }
+    updateRun(runId, { status: "rolled_back", stepStatus: l.stepStatus, finished: true, state: ex.state });
+    emit(runId, { type: "run", status: "rolled_back", error: reason });
+    void notify(accountId, `↩ ${rec.containerName} upgrade rolled back`, `Run #${runId}: ${reason}. PatchPilot restored the previous version.`);
+  } catch (re) {
+    const rmsg = `${reason}; ROLLBACK ALSO FAILED: ${(re as Error).message}`;
+    makeLogger(runId)({ stream: "error", line: rmsg, stepId: "rollback" });
+    updateRun(runId, { status: "failed", error: rmsg, finished: true, state: ex.state });
+    emit(runId, { type: "run", status: "failed", error: rmsg });
+    void notify(accountId, `❌ ${rec.containerName} rollback failed`, `Run #${runId}: ${rmsg}. Backups are in ${ex.state.backups[0]?.file.replace(/[^/\\]+$/, "") ?? "the backup directory"}.`);
+  }
+  void learn(accountId, found.container, `Run #${runId} (${describe(rec)}) was ROLLED BACK. Reason: ${reason}\nLog excerpt:\n${runSummary(runId)}`);
+  finish(runId, hostId);
+}
+
+function finish(runId: number, hostId: number) {
+  const l = live.get(runId);
+  if (l) clearTimeout(l.timer);
+  live.delete(runId);
+  loggers.delete(runId);
+  activeRuns.delete(hostId);
+}
+
+/** Manual rollback: of a paused run, or of a finished run (the "Roll back" button). */
 export function rollbackRun(runId: number): RunRecord {
   const run = getRun(runId);
   if (!run) throw new Error("Run not found");
+  if (run.status === "paused" && live.has(runId)) return decide(runId, "rollback");
   const active = activeRuns.get(run.hostId);
   if (active !== undefined) throw new Error(`Run #${active} is in progress on this host.`);
   const state = { ...emptyState(), ...getRunState(runId) } as RunState;
@@ -170,19 +327,14 @@ export function rollbackRun(runId: number): RunRecord {
   updateRun(runId, { status: "rolling_back" });
   emit(runId, { type: "run", status: "rolling_back" });
   void (async () => {
-    const logLine = makeLogger(runId);
     try {
-      const { ex, accountId, found, rec } = await makeExecutor(runId, run.planId, run.hostId, state);
-      await ex.rollback("requested by user");
-      const stepStatus = Object.fromEntries(Object.entries(run.stepStatus).map(([k, v]) => [k, v === "ok" ? "rolled_back" : v])) as Record<string, StepStatus>;
-      updateRun(runId, { status: "rolled_back", stepStatus, state: ex.state });
-      emit(runId, { type: "run", status: "rolled_back" });
-      void learn(accountId, found.container, `The user manually ROLLED BACK run #${runId} (${rec.containerName} ${rec.fromTag} → ${rec.toTag}) after it had succeeded. Something about the new version was not acceptable to them.`);
+      const ctx = await makeExecutor(runId, run.planId, run.hostId, state);
+      live.set(runId, { ...ctx, stepStatus: { ...run.stepStatus }, setStep: () => {} });
+      await doRollback(runId, run.hostId, "requested by user");
     } catch (e) {
-      logLine({ stream: "error", line: `Rollback failed: ${(e as Error).message}`, stepId: "rollback" });
+      makeLogger(runId)({ stream: "error", line: `Rollback failed: ${(e as Error).message}`, stepId: "rollback" });
       updateRun(runId, { status: "failed", error: `Rollback failed: ${(e as Error).message}` });
       emit(runId, { type: "run", status: "failed", error: (e as Error).message });
-    } finally {
       activeRuns.delete(run.hostId);
     }
   })();

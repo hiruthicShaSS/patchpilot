@@ -21,6 +21,8 @@ export interface Settings {
   exclude: string[];
   aboutYou: string;
   learning: boolean;
+  onFailure: "ask" | "rollback";
+  failureTimeoutMinutes: number;
 }
 
 const DEFAULTS: Settings = {
@@ -34,6 +36,8 @@ const DEFAULTS: Settings = {
   exclude: (process.env.PATCHPILOT_EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   aboutYou: "",
   learning: true,
+  onFailure: "ask",
+  failureTimeoutMinutes: 30,
 };
 
 const key = (accountId: number, k: string) => `a${accountId}:${k}`;
@@ -56,6 +60,8 @@ export function saveSettings(accountId: number, patch: Partial<Settings> & { smt
   next.scanIntervalHours = Math.max(0, Math.min(168, Number(next.scanIntervalHours) || 0));
   next.exclude = (next.exclude ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 100);
   next.aboutYou = String(next.aboutYou ?? "").slice(0, 4000);
+  next.onFailure = next.onFailure === "rollback" ? "rollback" : "ask";
+  next.failureTimeoutMinutes = Math.max(0, Math.min(24 * 60, Math.round(Number(next.failureTimeoutMinutes) || 0)));
   // Tenants of a managed instance must not choose where the server writes files.
   if (config.mode === "managed") next.backupDir = cur.backupDir;
   setSetting(key(accountId, "settings"), JSON.stringify(next));

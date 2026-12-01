@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bell, Brain, Check, HardDrive, KeyRound, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { Bell, Brain, Check, HardDrive, KeyRound, LifeBuoy, Pencil, Plus, ScanSearch, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import { api, type MemoryEntry, type PublicSettings } from "../api";
 import { useSession } from "../session";
 import { Badge, Button, Card, Field, Spinner, cx, inputCls, timeAgo } from "../ui";
@@ -204,6 +204,26 @@ export function SettingsPage() {
           Learn from each interaction (uses the fast model; secrets are never stored)
         </label>
         <MemoryList />
+      </Section>
+
+      <Section icon={<LifeBuoy className="size-4" />} title="When a step fails" desc="What PatchPilot does if a step or health check fails during an upgrade.">
+        <div className="grid gap-2">
+          {([
+            ["ask", "Pause, diagnose and ask me", "PatchPilot reads the logs and ports, proposes a fix, and waits: apply the fix, retry, skip the check, or roll back."],
+            ["rollback", "Roll back immediately", "Restore the previous version and data straight away, without asking."],
+          ] as const).map(([val, label, hint]) => (
+            <button key={val} onClick={() => set({ onFailure: val })}
+              className={`rounded-lg border px-3 py-2 text-left text-sm ${v.onFailure === val ? "border-accent bg-accent/5" : "border-line hover:bg-panel-2"}`}>
+              <div className="font-medium">{label}</div>
+              <div className="text-xs text-muted">{hint}</div>
+            </button>
+          ))}
+        </div>
+        {v.onFailure === "ask" && (
+          <Field label="Roll back automatically if nobody decides within (minutes)" hint="0 waits forever. The new version stays in place while PatchPilot waits.">
+            <input className={`${inputCls} w-32`} type="number" min={0} max={1440} value={v.failureTimeoutMinutes} onChange={(e) => set({ failureTimeoutMinutes: Number(e.target.value) })} />
+          </Field>
+        )}
       </Section>
 
       <Section icon={<ScanSearch className="size-4" />} title="Scanning" desc="How PatchPilot looks at your hosts.">

@@ -201,12 +201,55 @@ export interface PlanRecord {
 
 export type StepStatus = "pending" | "running" | "ok" | "failed" | "skipped" | "rolled_back";
 
+export interface FailureFacts {
+  container: string;
+  image?: string;
+  status: string;
+  exitCode?: number;
+  restarts: number;
+  health?: string;
+  exposedPorts: number[];
+  /** TCP ports something inside the container is actually listening on. */
+  listeningPorts: number[];
+  /** The container wrote log lines in the last 30 seconds. */
+  stillLogging: boolean;
+  logTail: string[];
+}
+
+export interface Diagnosis {
+  summary: string;
+  cause: "slow_start" | "wrong_check" | "config_needed" | "crash" | "image_problem" | "unknown";
+  recommendation: "fix" | "retry" | "skip" | "rollback";
+  confidence: "low" | "medium" | "high";
+  fix?: { explanation: string; replaceStep?: PlanStep; extraSteps?: PlanStep[] };
+  facts: FailureFacts;
+  model?: string;
+}
+
+/** A run that stopped at a failed step and is waiting for the user's decision. */
+export interface RunFailure {
+  stepId: string;
+  index: number;
+  error: string;
+  at: string;
+  /** When PatchPilot rolls back on its own if nobody decides. */
+  deadline?: string;
+  diagnosis?: Diagnosis;
+  /** Validated fix steps ready to apply (from the diagnosis). */
+  fixSteps?: PlanStep[];
+  fixProblems?: string[];
+  /** The failed step is a check, so "skip and continue" is allowed. */
+  canSkip: boolean;
+  attempts: number;
+}
+
 export interface RunRecord {
   id: number;
   hostId: number;
+  failure?: RunFailure;
   planId: number;
   containerName: string;
-  status: "running" | "succeeded" | "failed" | "rolled_back" | "rolling_back";
+  status: "running" | "paused" | "succeeded" | "failed" | "rolled_back" | "rolling_back";
   startedAt: string;
   finishedAt?: string;
   stepStatus: Record<string, StepStatus>;
@@ -226,7 +269,8 @@ export interface RunLogLine {
 export type RunEvent =
   | { type: "log"; line: RunLogLine }
   | { type: "step"; stepId: string; status: StepStatus }
-  | { type: "run"; status: RunRecord["status"]; error?: string };
+  | { type: "run"; status: RunRecord["status"]; error?: string }
+  | { type: "failure"; failure: RunFailure };
 
 export interface PublicSettings {
   geminiKeySet: boolean;
@@ -245,6 +289,10 @@ export interface PublicSettings {
   aboutYou: string;
   /** Learn from plans, answers and runs and feed the lessons back into future plans. */
   learning: boolean;
+  /** When a step fails: pause, diagnose and ask ("ask"), or roll back straight away ("rollback"). */
+  onFailure: "ask" | "rollback";
+  /** With "ask": roll back automatically if nobody decides within this many minutes (0 = wait forever). */
+  failureTimeoutMinutes: number;
 }
 
 export interface AccountInfo {

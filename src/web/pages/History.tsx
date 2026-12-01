@@ -4,7 +4,7 @@ import { History as HistoryIcon } from "lucide-react";
 import { api } from "../api";
 import { Badge, Card, Empty, RiskBadge, Spinner, cx, duration, timeAgo } from "../ui";
 
-const RUN_TONE = { running: "accent", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
+const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
 const PLAN_TONE: Record<string, "ok" | "warn" | "bad" | "muted" | "info" | "accent"> = {
   draft: "info", needs_answers: "accent", ready: "ok", blocked: "bad", approved: "muted", rejected: "muted", error: "bad",
 };

@@ -25,6 +25,12 @@ class FakeHost implements Host {
   commands: string[] = [];
   health: Record<string, string> = { "demo-web-1": "healthy", "demo-db-1": "healthy" };
   images: Record<string, string> = { "demo-web-1": "traefik/whoami:v1.10.0", "demo-db-1": "postgres:16.2-alpine" };
+  /** tag -> image ID, like the local image store. */
+  tags: Record<string, string> = { "traefik/whoami:v1.10.0": "sha256:whoami-1100", "postgres:16.2-alpine": "sha256:pg-162", "traefik/whoami:latest": "sha256:whoami-old" };
+  /** container -> image ID it was created from. */
+  running: Record<string, string> = {};
+  /** What `pull` does to a tag (simulates a floating tag moving). */
+  pullMoves: Record<string, string> = {};
   async run(argv: string[], opts: RunOptions = {}): Promise<RunResult> {
     const cmd = argv.join(" ");
     this.commands.push(cmd);
@@ -34,16 +40,29 @@ class FakeHost implements Host {
       const svc = /com\.docker\.compose\.service=(\w+)/.exec(cmd)?.[1];
       return { code: 0, stdout: `demo-${svc}-1\n`, stderr: "" };
     }
+    if (cmd.includes(" pull ")) {
+      for (const [tag, id] of Object.entries(this.pullMoves)) this.tags[tag] = id;
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (argv[0] === "docker" && argv[1] === "tag") {
+      this.tags[argv[3]!] = argv[2]!;
+      return { code: 0, stdout: "", stderr: "" };
+    }
     if (cmd.includes(" up -d ")) {
-      // Recreate: the container now runs whatever the compose file says.
-      const svc = argv.at(-1)!;
-      const m = new RegExp(`${svc}:\\n    image: "?([^"\\s]+)`).exec(this.files.get("/srv/demo/docker-compose.yml")!);
-      if (m) this.images[`demo-${svc}-1`] = m[1]!;
+      // Recreate: each service now runs whatever its compose image tag points at.
+      for (const svc of argv.slice(argv.indexOf("--no-deps") + 1)) {
+        const m = new RegExp(`${svc}:\\n    image: "?([^"\\s]+)`).exec(this.files.get("/srv/demo/docker-compose.yml")!);
+        if (m) {
+          this.images[`demo-${svc}-1`] = m[1]!;
+          this.running[`demo-${svc}-1`] = this.tags[m[1]!] ?? `sha256:new-${m[1]}`;
+        }
+      }
       return { code: 0, stdout: "", stderr: "" };
     }
     if (argv[0] === "docker" && argv[1] === "inspect") {
       const name = argv[2]!;
-      return { code: 0, stdout: JSON.stringify([{ Image: "sha256:abcdef0123456789", Config: { Image: this.images[name] }, RestartCount: 0,
+      const id = this.running[name] ?? this.tags[this.images[name]!] ?? "sha256:unknown";
+      return { code: 0, stdout: JSON.stringify([{ Image: id, Config: { Image: this.images[name] }, RestartCount: 0,
         State: { Status: "running", Health: { Status: this.health[name], Log: [{ Output: "probe failed" }] } } }]), stderr: "" };
     }
     return { code: 0, stdout: "", stderr: "" };
@@ -152,7 +171,7 @@ describe("Executor", () => {
     // A safety archive of the current contents is taken before restoring.
     const restoreIdx = t.host.commands.indexOf(restore!);
     expect(t.host.commands.slice(0, restoreIdx).filter((c) => c.includes("tar czf")).length).toBe(2);
-    expect(t.host.commands.at(-3)).toMatch(/up -d --no-deps db$/);
+    expect(t.host.commands.some((c) => /up -d --no-deps db$/.test(c))).toBe(true);
     expect(t.host.images["demo-db-1"]).toBe("postgres:16.2-alpine");
   });
 
@@ -169,5 +188,41 @@ describe("Executor", () => {
     await t.ex.run();
     expect(t.host.commands.some((c) => c.includes("s3cr3t-value"))).toBe(true);
     expect(t.logs.some((l) => l.line.includes("s3cr3t-value"))).toBe(false);
+  });
+});
+
+describe("Executor rollback with floating tags", () => {
+  it("re-points a moved :latest tag at the previous image before recreating", async () => {
+    const t = setup(web, [
+      s({ id: "p", type: "pull", service: "web" }),
+      s({ id: "r", type: "recreate", service: "web" }),
+      s({ id: "w", type: "wait_healthy", service: "web", timeoutSec: 1 }),
+    ]);
+    // The compose file uses :latest; the pull moves :latest to a new image.
+    t.host.files.set("/srv/demo/docker-compose.yml", COMPOSE.replace("traefik/whoami:v1.10.0", "traefik/whoami:latest"));
+    t.host.images["demo-web-1"] = "traefik/whoami:latest";
+    t.host.pullMoves = { "traefik/whoami:latest": "sha256:whoami-new" };
+    t.host.health["demo-web-1"] = "unhealthy";
+    await expect(t.ex.run()).rejects.toThrow(/unhealthy/);
+    expect(t.host.running["demo-web-1"]).toBe("sha256:whoami-new");
+    expect(t.ex.state.previousImages.web).toEqual({ ref: "traefik/whoami:latest", id: "sha256:whoami-old" });
+
+    t.host.health["demo-web-1"] = "healthy";
+    await t.ex.rollback("health check failed");
+    expect(t.host.commands).toContain("docker tag sha256:whoami-old traefik/whoami:latest");
+    expect(t.host.running["demo-web-1"]).toBe("sha256:whoami-old");
+  });
+
+  it("fails the rollback loudly if the old image is not what ends up running", async () => {
+    const t = setup(web, [s({ id: "r", type: "recreate", service: "web" })]);
+    t.host.files.set("/srv/demo/docker-compose.yml", COMPOSE.replace("traefik/whoami:v1.10.0", "traefik/whoami:latest"));
+    t.host.images["demo-web-1"] = "traefik/whoami:latest";
+    await t.ex.run().catch(() => {});
+    t.ex.state.previousImages.web = { ref: "traefik/whoami:latest", id: "sha256:gone" };
+    t.ex.state.rollbackAvailable = true;
+    // Simulate `docker tag` silently not taking effect.
+    const orig = t.host.run.bind(t.host);
+    t.host.run = async (argv: string[], o?: RunOptions) => (argv[1] === "tag" ? { code: 0, stdout: "", stderr: "" } : orig(argv, o));
+    await expect(t.ex.rollback("test")).rejects.toThrow(/not on their previous images/);
   });
 });

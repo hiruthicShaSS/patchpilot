@@ -4,9 +4,10 @@ import { ArrowLeft, ArrowRight, CheckCircle2, Clock, RotateCcw, Undo2, XCircle }
 import { api, subscribeRun, type RunDetail, type RunLogLine } from "../api";
 import type { StepStatus } from "../../server/shared/types";
 import { Badge, Button, Card, Empty, STEP_ICON, Spinner, StatusIcon, cx, duration } from "../ui";
+import { PausedPanel } from "../PausedPanel";
 
-const RUN_TONE = { running: "accent", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
-const RUN_LABEL = { running: "Running", rolling_back: "Rolling back", succeeded: "Succeeded", failed: "Failed", rolled_back: "Rolled back" } as const;
+const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
+const RUN_LABEL = { running: "Running", paused: "Needs your decision", rolling_back: "Rolling back", succeeded: "Succeeded", failed: "Failed", rolled_back: "Rolled back" } as const;
 
 export function RunPage() {
   const id = Number(useParams().id);
@@ -29,6 +30,7 @@ export function RunPage() {
         if (ev.type === "log") setLogs((ls) => (ls.length && ls[ls.length - 1]!.seq >= ev.line.seq ? ls : [...ls, ev.line]));
         else if (ev.type === "step") setRun((cur) => (cur ? { ...cur, stepStatus: { ...cur.stepStatus, [ev.stepId]: ev.status } } : cur));
         else if (ev.type === "run") api.run(id).then((r) => setRun(r)).catch(() => {});
+        else if (ev.type === "failure") setRun((cur) => (cur ? { ...cur, failure: ev.failure } : cur));
       });
     }).catch((e) => setErr(e.message));
     return () => unsub();
@@ -72,7 +74,7 @@ export function RunPage() {
         </div>
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5 text-sm tabular-nums text-muted"><Clock className="size-4" />{duration(run.startedAt, run.finishedAt)}</span>
-          {run.rollbackAvailable && !live && (
+          {run.rollbackAvailable && !live && run.status !== "paused" && (
             <Button variant="secondary" icon={<RotateCcw className="size-4" />} loading={rolling}
               onClick={async () => {
                 if (!confirm("Restore the previous version (and its data, if the new version touched it)?")) return;
@@ -96,6 +98,11 @@ export function RunPage() {
       )}
       {run.status === "rolled_back" && (
         <div className="flex items-start gap-3 rounded-xl border border-warn/40 bg-warn/5 px-4 py-3 text-sm"><Undo2 className="mt-0.5 size-5 shrink-0 text-warn" /><div><p className="font-medium">The previous version was restored.</p>{run.error && <p className="mt-1 text-muted">Reason: {run.error}</p>}</div></div>
+      )}
+      {run.status === "paused" && run.failure && (
+        <PausedPanel runId={run.id} failure={run.failure}
+          stepTitle={run.steps.find((s) => s.id === run.failure!.stepId)?.title ?? "Final health check"}
+          onDecided={() => api.run(id).then(setRun).catch(() => {})} />
       )}
       {run.status === "failed" && (
         <div className="flex items-start gap-3 rounded-xl border border-bad/40 bg-bad/5 px-4 py-3 text-sm"><XCircle className="mt-0.5 size-5 shrink-0 text-bad" /><div><p className="font-medium text-bad">The run failed.</p>{run.error && <p className="mt-1 text-muted">{run.error}</p>}</div></div>
