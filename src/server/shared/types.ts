@@ -254,6 +254,11 @@ export interface RunFailure {
   fixProblems?: string[];
   /** The failed step is a check, so "skip and continue" is allowed. */
   canSkip: boolean;
+  /**
+   * The last restore point (after a service or upgrade stage passed its health check). "Keep what worked"
+   * goes back to it instead of undoing the whole run.
+   */
+  restorePoint?: { label: string; stepId: string; kept: string[]; blocker?: string };
   attempts: number;
 }
 
@@ -263,7 +268,8 @@ export interface RunRecord {
   failure?: RunFailure;
   planId: number;
   containerName: string;
-  status: "running" | "paused" | "succeeded" | "failed" | "rolled_back" | "rolling_back";
+  /** "partial": stopped at a restore point; the changes before it are kept, the rest was undone. */
+  status: "running" | "paused" | "succeeded" | "failed" | "rolled_back" | "rolling_back" | "partial";
   startedAt: string;
   finishedAt?: string;
   stepStatus: Record<string, StepStatus>;

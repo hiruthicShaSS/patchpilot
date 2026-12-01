@@ -193,9 +193,11 @@ async function pause(runId: number, hostId: number, f: StepFailure, timeoutMin: 
   const step = f.index < ex.steps.length ? ex.steps[f.index]! : null;
   const attempts = (l.failure?.stepId === f.stepId ? l.failure.attempts : 0) + 1;
   const deadline = timeoutMin > 0 ? new Date(Date.now() + timeoutMin * 60_000).toISOString() : undefined;
+  const cp = ex.restorePoint;
   const failure: RunFailure = {
     stepId: f.stepId, index: f.index, error: f.message, at: new Date().toISOString(), deadline,
     canSkip: !step || step.type === "verify_http" || step.type === "wait_healthy", attempts,
+    restorePoint: cp ? { label: cp.label, stepId: cp.stepId, kept: cp.recreated, blocker: ex.restorePointBlocker() ?? undefined } : undefined,
   };
   updateRun(runId, { status: "paused", error: f.message });
   saveFailure(runId, l, failure);
@@ -221,7 +223,7 @@ async function pause(runId: number, hostId: number, f: StepFailure, timeoutMin: 
   saveFailure(runId, l, { ...failure, diagnosis: diag, fixSteps: v.steps.length ? v.steps : undefined, fixProblems: v.problems.length ? v.problems : undefined });
 }
 
-export type Decision = "fix" | "retry" | "skip" | "rollback";
+export type Decision = "fix" | "retry" | "skip" | "rollback" | "keep";
 
 /** Apply the user's decision for a paused run. */
 export function decide(runId: number, action: Decision, opts: { acknowledgeExec?: boolean } = {}): RunRecord {
@@ -233,6 +235,12 @@ export function decide(runId: number, action: Decision, opts: { acknowledgeExec?
   if (action === "rollback") {
     clearTimeout(l.timer);
     void doRollback(runId, run.hostId, `You chose to roll back after: ${f.error}`);
+    return getRun(runId)!;
+  }
+  if (action === "keep") {
+    if (!f.restorePoint || f.restorePoint.blocker) throw new Error(f.restorePoint?.blocker ? `Can't keep the finished part: ${f.restorePoint.blocker}.` : "There is no restore point to go back to.");
+    clearTimeout(l.timer);
+    void doPartialRollback(runId, run.hostId, `You chose to keep what worked after: ${f.error}`);
     return getRun(runId)!;
   }
   let from = f.index;
@@ -305,6 +313,36 @@ async function doRollback(runId: number, hostId: number, reason: string) {
     void notify(accountId, `❌ ${rec.containerName} rollback failed`, `Run #${runId}: ${rmsg}. Backups are in ${ex.state.backups[0]?.file.replace(/[^/\\]+$/, "") ?? "the backup directory"}.`);
   }
   void learn(accountId, found.container, `Run #${runId} (${describe(rec)}) was ROLLED BACK. Reason: ${reason}\nLog excerpt:\n${runSummary(runId)}`, { planId: rec.id, runId });
+  finish(runId, hostId);
+}
+
+/** Go back to the last restore point: keep the services that were already upgraded, undo the rest. */
+async function doPartialRollback(runId: number, hostId: number, reason: string) {
+  const l = live.get(runId);
+  if (!l) return;
+  clearTimeout(l.timer);
+  saveFailure(runId, l, undefined);
+  const { ex, accountId, rec, found } = l;
+  updateRun(runId, { status: "rolling_back", error: reason });
+  emit(runId, { type: "run", status: "rolling_back", error: reason });
+  try {
+    const cp = await ex.rollbackToCheckpoint(reason);
+    ex.steps.forEach((s, i) => {
+      const st = l.stepStatus[s.id];
+      if (i > cp.index && st === "ok") l.stepStatus[s.id] = "rolled_back";
+      else if (st === "pending") l.stepStatus[s.id] = "skipped";
+    });
+    const msg = `Kept everything up to "${cp.label}"${cp.recreated.length ? ` (${cp.recreated.join(", ")} upgraded)` : ""}; undid the rest after: ${reason.replace(/^You chose to keep what worked after: /, "")}`;
+    updateRun(runId, { status: "partial", error: msg, stepStatus: l.stepStatus, finished: true, state: ex.state });
+    emit(runId, { type: "run", status: "partial", error: msg });
+    void notify(accountId, `◐ ${rec.containerName} partly upgraded`, `Run #${runId}: ${msg}`);
+    void learn(accountId, found.container, `Run #${runId} (${describe(rec)}) stopped part way and went back to its restore point after "${cp.label}". ${reason}\nLog excerpt:\n${runSummary(runId)}`, { planId: rec.id, runId });
+  } catch (e) {
+    // Going back to the restore point failed: fall back to undoing the whole run.
+    makeLogger(runId)({ stream: "error", line: `Could not go back to the restore point: ${(e as Error).message}. Rolling back the whole run instead.`, stepId: "rollback" });
+    live.set(runId, l);
+    return void doRollback(runId, hostId, `${reason}; going back to the restore point failed: ${(e as Error).message}`);
+  }
   finish(runId, hostId);
 }
 

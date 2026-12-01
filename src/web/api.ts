@@ -94,7 +94,7 @@ export const api = {
   runs: () => req<Array<Omit<RunRecord, "steps"> & { stepCount: number; aiCostUsd: number }>>("GET", "/api/runs"),
   run: (id: number) => req<RunDetail>("GET", `/api/runs/${id}`),
   rollback: (id: number) => req<RunRecord>("POST", `/api/runs/${id}/rollback`, {}),
-  decide: (id: number, action: "fix" | "retry" | "skip" | "rollback", opts: { acknowledgeExec?: boolean } = {}) =>
+  decide: (id: number, action: "fix" | "retry" | "skip" | "rollback" | "keep", opts: { acknowledgeExec?: boolean } = {}) =>
     req<RunRecord>("POST", `/api/runs/${id}/decision`, { action, ...opts }),
   settings: () => req<PublicSettings>("GET", "/api/settings"),
   saveSettings: (s: Partial<PublicSettings> & { smtpUrl?: string | null }) => req<PublicSettings>("PUT", "/api/settings", s),

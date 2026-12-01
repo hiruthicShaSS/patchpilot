@@ -226,3 +226,72 @@ describe("Executor rollback with floating tags", () => {
     await expect(t.ex.rollback("test")).rejects.toThrow(/not on their previous images/);
   });
 });
+
+describe("Restore points", () => {
+  const stackSteps = () => [
+    s({ id: "e1", type: "edit_compose", service: "web", image: "traefik/whoami:v1.10.4" }),
+    s({ id: "p1", type: "pull", service: "web" }),
+    s({ id: "r1", type: "recreate", service: "web" }),
+    s({ id: "w1", type: "wait_healthy", service: "web", timeoutSec: 1 }),
+    s({ id: "b1", type: "backup", container: "demo-db-1", backupKind: "volume", volume: "demo_pgdata" }),
+    s({ id: "e2", type: "edit_compose", service: "db", image: "postgres:16.4-alpine" }),
+    s({ id: "r2", type: "recreate", service: "db" }),
+    s({ id: "w2", type: "wait_healthy", service: "db", timeoutSec: 1 }),
+  ];
+
+  it("saves a restore point after each service passes its health check", async () => {
+    const t = setup(web, stackSteps());
+    await t.ex.run();
+    expect(t.ex.state.checkpoints.map((c) => c.stepId)).toEqual(["w1", "w2"]);
+    expect(t.ex.state.checkpoints[0]!.recreated).toEqual(["web"]);
+    expect(t.ex.restorePoint).toBeNull(); // nothing changed after the last one
+  });
+
+  it("keeps the upgraded service and undoes only what came after the restore point", async () => {
+    const t = setup(web, stackSteps());
+    t.host.health["demo-db-1"] = "unhealthy";
+    await expect(t.ex.run()).rejects.toThrow(/unhealthy/);
+    expect(t.ex.restorePoint?.stepId).toBe("w1");
+    expect(t.ex.restorePointBlocker()).toBeNull();
+
+    t.host.health["demo-db-1"] = "healthy";
+    const before = t.host.commands.length;
+    const cp = await t.ex.rollbackToCheckpoint("db did not start");
+    expect(cp.stepId).toBe("w1");
+    const file = t.host.files.get("/srv/demo/docker-compose.yml")!;
+    expect(file).toContain("image: traefik/whoami:v1.10.4"); // kept
+    expect(file).toContain('image: "postgres:16.2-alpine"'); // undone
+    const after = t.host.commands.slice(before);
+    expect(after.some((c) => c.includes("find /data -mindepth 1 -delete && tar xzf"))).toBe(true); // db data restored
+    expect(after.some((c) => /up -d --no-deps db$/.test(c))).toBe(true);
+    expect(after.some((c) => /up -d --no-deps.*\bweb\b/.test(c))).toBe(false); // web left alone
+    expect(t.host.images["demo-db-1"]).toBe("postgres:16.2-alpine");
+    expect(t.host.images["demo-web-1"]).toBe("traefik/whoami:v1.10.4");
+    expect(t.ex.state.recreated).toEqual(["web"]);
+    expect(t.ex.state.rollbackAvailable).toBe(true); // a full rollback of the kept part is still possible
+  });
+
+  it("refuses to return to a restore point when changed data has no backup from that point", async () => {
+    const t = setup(db, [
+      s({ id: "b1", type: "backup", container: "demo-db-1", backupKind: "volume", volume: "demo_pgdata" }),
+      s({ id: "e1", type: "edit_compose", service: "db", image: "postgres:16.3-alpine" }),
+      s({ id: "r1", type: "recreate", service: "db" }),
+      s({ id: "w1", type: "wait_healthy", service: "db", timeoutSec: 1 }),
+      // Second hop on the same database without a fresh backup.
+      s({ id: "e2", type: "edit_compose", service: "db", image: "postgres:16.4-alpine" }),
+      s({ id: "r2", type: "recreate", service: "db" }),
+      s({ id: "w2", type: "wait_healthy", service: "db", timeoutSec: 1 }),
+    ]);
+    let calls = 0;
+    const orig = t.host.run.bind(t.host);
+    t.host.run = async (argv: string[], o?: RunOptions) => {
+      if (argv[1] === "inspect" && argv[2] === "demo-db-1" && t.host.images["demo-db-1"] === "postgres:16.4-alpine") calls++;
+      if (calls > 0) t.host.health["demo-db-1"] = "unhealthy";
+      return orig(argv, o);
+    };
+    await expect(t.ex.run()).rejects.toThrow(/unhealthy/);
+    expect(t.ex.restorePoint?.stepId).toBe("w1");
+    expect(t.ex.restorePointBlocker()).toMatch(/no backup from the restore point/);
+    await expect(t.ex.rollbackToCheckpoint("x")).rejects.toThrow(/Cannot go back/);
+  });
+});

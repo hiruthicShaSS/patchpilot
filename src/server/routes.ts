@@ -369,7 +369,7 @@ export async function registerRoutes(app: FastifyInstance) {
   // A paused run: apply the proposed fix, retry the step, skip a check, or roll back.
   app.post("/api/runs/:id/decision", async (req) => {
     const r = ownRun(req, idParam(req));
-    const body = z.object({ action: z.enum(["fix", "retry", "skip", "rollback"]), acknowledgeExec: z.boolean().optional() }).parse(req.body);
+    const body = z.object({ action: z.enum(["fix", "retry", "skip", "rollback", "keep"]), acknowledgeExec: z.boolean().optional() }).parse(req.body);
     return decide(r.id, body.action, { acknowledgeExec: body.acknowledgeExec });
   });
   app.get("/api/runs/:id/events", (req, reply) => {

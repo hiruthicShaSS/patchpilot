@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, ChevronDown, Hammer, PauseCircle, RotateCcw, SkipForward, Stethoscope, Undo2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, Flag, Hammer, PauseCircle, RotateCcw, SkipForward, Stethoscope, Undo2 } from "lucide-react";
 import { api } from "./api";
 import type { RunFailure } from "../server/shared/types";
 import { Badge, Button, Code, STEP_ICON, Spinner, cx } from "./ui";
@@ -35,8 +35,10 @@ export function PausedPanel({ runId, failure, stepTitle, onDecided }: { runId: n
   const fixHasExec = failure.fixSteps?.some((s) => s.type === "exec");
   const recommended = d?.recommendation;
 
-  async function act(action: "fix" | "retry" | "skip" | "rollback") {
+  const rp = failure.restorePoint;
+  async function act(action: "fix" | "retry" | "skip" | "rollback" | "keep") {
     if (action === "rollback" && !confirm("Roll back to the previous version (and data, where the new version touched it)?")) return;
+    if (action === "keep" && !confirm(`Keep everything up to "${rp?.label}" and undo only what came after?`)) return;
     setBusy(action);
     setErr("");
     try {
@@ -122,6 +124,16 @@ export function PausedPanel({ runId, failure, stepTitle, onDecided }: { runId: n
           </>
         )}
 
+        {rp && (
+          <p className="flex items-start gap-2 rounded-lg border border-line px-3 py-2 text-sm">
+            <Flag className="mt-0.5 size-4 shrink-0 text-ok" />
+            <span>
+              Restore point after <strong className="font-medium">{rp.label}</strong>
+              {rp.kept.length ? <> ({rp.kept.join(", ")} already upgraded and healthy)</> : null}.{" "}
+              {rp.blocker ? <span className="text-warn">Can't return to it: {rp.blocker}.</span> : <span className="text-muted">You can keep that part and undo only what came after.</span>}
+            </span>
+          </p>
+        )}
         {err && <p className="text-sm text-bad">{err}</p>}
         <div className="flex flex-wrap gap-2">
           {failure.fixSteps?.length ? (
@@ -134,7 +146,11 @@ export function PausedPanel({ runId, failure, stepTitle, onDecided }: { runId: n
             <Button variant={recommended === "skip" ? "primary" : "secondary"} icon={<SkipForward className="size-4" />} loading={busy === "skip"} onClick={() => act("skip")}
               title="Treat this check as passed and continue (use when you've checked the service yourself)">Skip check &amp; continue</Button>
           )}
-          <Button variant={recommended === "rollback" ? "danger" : "ghost"} icon={<Undo2 className="size-4" />} loading={busy === "rollback"} onClick={() => act("rollback")}>Roll back</Button>
+          {rp && !rp.blocker && (
+            <Button variant="secondary" icon={<Flag className="size-4" />} loading={busy === "keep"} onClick={() => act("keep")}
+              title="Go back to the last restore point: keep the services that were already upgraded, undo the rest">Keep what worked, undo the rest</Button>
+          )}
+          <Button variant={recommended === "rollback" ? "danger" : "ghost"} icon={<Undo2 className="size-4" />} loading={busy === "rollback"} onClick={() => act("rollback")}>Roll back everything</Button>
         </div>
       </div>
     </section>

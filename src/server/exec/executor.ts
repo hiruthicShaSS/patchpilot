@@ -23,6 +23,27 @@ export interface BackupArtifact {
   bytes: number;
 }
 
+/**
+ * A restore point: what the stack looked like right after a change passed its health check. When a later
+ * step fails, the run can go back to this point instead of undoing everything.
+ */
+export interface Checkpoint {
+  /** The health-check step that completed just before this point. */
+  stepId: string;
+  index: number;
+  label: string;
+  at: string;
+  /** Contents of every file the run had changed by then (null = did not exist). */
+  files: Record<string, string | null>;
+  /** The exact image each changed service was running at this point. */
+  images: Record<string, { ref: string; id: string }>;
+  /** How many backups had been taken by then (later ones belong to later steps). */
+  backups: number;
+  recreated: string[];
+  dataTouched: string[];
+  swappedVolumes: string[];
+}
+
 /** Everything needed to undo a run, persisted after every step. */
 export interface RunState {
   /** Original contents of every file PatchPilot changed, keyed by host path. */
@@ -40,12 +61,19 @@ export interface RunState {
    */
   previousImages: Record<string, { ref: string; id: string }>;
   rollbackAvailable: boolean;
+  /** Restore points, oldest first. */
+  checkpoints: Checkpoint[];
+  /** Something changed since the last restore point (or since the start). */
+  dirty: boolean;
+  /** Containers whose data the run may have changed since the last restore point. */
+  dataTouchedSince: string[];
 }
 
 /** Works for both Windows and POSIX paths (backups may live on an agent's Linux machine). */
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
-export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], previousImages: {}, rollbackAvailable: false });
+export const emptyState = (): RunState => ({ originals: {}, backups: [], recreated: [], dataTouched: [], swappedVolumes: [], previousImages: {}, rollbackAvailable: false,
+  checkpoints: [], dirty: false, dataTouchedSince: [] });
 
 export interface ExecutorDeps {
   host: Host;
@@ -174,7 +202,17 @@ export class Executor {
     return join(this.d.backupDir, `run${this.d.runId}-${stepId}-${name.replace(/[^\w.-]/g, "_")}-${stamp}.${ext}`);
   }
 
+  /** Record that this run changed something (and, for stateful containers, possibly their data). */
+  private touched(t?: ContainerInfo, data = false) {
+    this.state.dirty = true;
+    if (t && data && t.stateful.kind) {
+      if (!this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
+      if (!this.state.dataTouchedSince.includes(t.name)) this.state.dataTouchedSince.push(t.name);
+    }
+  }
+
   private async rememberOriginal(file: string) {
+    this.state.dirty = true;
     if (file in this.state.originals) return;
     const exists = await this.d.host.exists(file);
     const text = exists ? await this.d.host.readFile(file) : null;
@@ -208,6 +246,7 @@ export class Executor {
         await this.runStep(s);
         this.d.setStep(s.id, "ok");
         this.info(`✓ ${s.verify}`, s.id);
+        if ((s.type === "wait_healthy" || s.type === "verify_http") && this.state.dirty && this.state.recreated.length) await this.checkpoint(s, i);
       } catch (e) {
         this.d.setStep(s.id, "failed");
         this.d.log({ stream: "error", line: (e as Error).message, stepId: s.id });
@@ -280,7 +319,7 @@ export class Executor {
         await this.rememberImage(t);
         this.state.rollbackAvailable = true;
         if (!this.state.recreated.includes(t.service!)) this.state.recreated.push(t.service!);
-        if (t.stateful.kind && !this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
+        this.touched(t, true);
         this.d.saveState(this.state);
         await this.must([...(await this.composeCmd()), "up", "-d", "--no-deps", t.service!], s.id, "Recreate");
         const name = await this.containerFor(t);
@@ -292,7 +331,7 @@ export class Executor {
       case "exec": {
         const t = this.target(s);
         if (!s.command?.length) throw new StepError("exec step without a command");
-        if (t.stateful.kind && !this.state.dataTouched.includes(t.name)) this.state.dataTouched.push(t.name);
+        this.touched(t, true);
         this.state.rollbackAvailable = true;
         const cmd = s.command.map((a) => this.substitute(a));
         await this.must(["docker", "exec", await this.containerFor(t), ...cmd], s.id, "Command", { timeoutMs: (s.timeoutSec ?? 900) * 1000 });
@@ -508,7 +547,7 @@ export class Executor {
     } else if (b.kind === "volume" && b.volume) {
       await this.restoreVolume(t, b, s.id);
     } else throw new StepError(`Cannot restore a ${b.kind} backup in place; use the volume backup.`);
-    this.state.dataTouched.push(t.name);
+    this.touched(t, true);
   }
 
   /** Replace a volume's contents with an archive. Takes a safety archive of the current contents first. */
@@ -520,6 +559,128 @@ export class Executor {
     await this.must([...HELPER_RUN, "-v", `${b.volume}:/data:ro`, this.d.helperImage, "tar", "czf", "-", "-C", "/data", "."], stepId, "Safety archive", { stdoutFile: safety });
     this.info(`Current contents saved to ${basename(safety)} before restoring.`, stepId);
     await this.must([...HELPER_RUN, "-i", "-v", `${b.volume}:/data`, this.d.helperImage, "sh", "-c", "find /data -mindepth 1 -delete && tar xzf - -C /data"], stepId, "Restore volume", { stdinFile: b.file });
+  }
+
+  // ---------- restore points ----------
+  private async checkpoint(s: PlanStep, index: number) {
+    const files: Record<string, string | null> = {};
+    for (const f of Object.keys(this.state.originals)) files[f] = (await this.d.host.exists(f)) ? await this.d.host.readFile(f) : null;
+    const images: Record<string, { ref: string; id: string }> = {};
+    for (const svc of this.state.recreated) {
+      const t = this.d.stack.find((c) => c.service === svc);
+      const info = t ? await this.inspect(await this.containerFor(t)) : null;
+      if (info?.Image && info.Config?.Image) images[svc] = { ref: info.Config.Image, id: info.Image };
+    }
+    this.state.checkpoints.push({ stepId: s.id, index, label: s.title, at: new Date().toISOString(), files, images, backups: this.state.backups.length,
+      recreated: [...this.state.recreated], dataTouched: [...this.state.dataTouched], swappedVolumes: [...this.state.swappedVolumes] });
+    this.state.dirty = false;
+    this.state.dataTouchedSince = [];
+    this.d.saveState(this.state);
+    this.info(`Restore point saved after "${s.title}".`, s.id);
+  }
+
+  /** The restore point a failure could go back to, or null when there is none or nothing changed since. */
+  get restorePoint(): Checkpoint | null {
+    const cp = this.state.checkpoints?.at(-1);
+    return cp && this.state.dirty ? cp : null;
+  }
+
+  /**
+   * Volume backups that can bring a container's data back to the restore point: ones taken after it if
+   * the data had already changed before it, otherwise any (the data was untouched until after the point).
+   */
+  private backupsForRestorePoint(cp: Checkpoint, container: string): BackupArtifact[] {
+    const vols = this.state.backups.map((b, i) => ({ b, i })).filter((x) => x.b.kind === "volume" && x.b.volume && x.b.container === container);
+    const usable = cp.dataTouched.includes(container) ? vols.filter((x) => x.i >= cp.backups) : vols;
+    const latest = new Map<string, BackupArtifact>();
+    for (const x of usable) latest.set(x.b.volume!, x.b);
+    return [...latest.values()];
+  }
+
+  /** Why the run cannot go back to its last restore point, or null if it can. */
+  restorePointBlocker(): string | null {
+    const cp = this.restorePoint;
+    if (!cp) return "there is no restore point after a change";
+    for (const name of this.state.dataTouchedSince ?? []) {
+      const t = this.d.stack.find((c) => c.name === name);
+      if (!t) continue;
+      const hasVolumes = t.mounts.some((m) => m.type === "volume" && m.rw && m.name);
+      if (hasVolumes && !this.backupsForRestorePoint(cp, name).length) return `${name}'s data has no backup from the restore point`;
+    }
+    return null;
+  }
+
+  /**
+   * Undo only what happened after the last restore point: files, data (from backups that match the
+   * point), and the services changed since, which go back to the exact images they ran at that point.
+   */
+  async rollbackToCheckpoint(reason: string): Promise<Checkpoint> {
+    const cp = this.restorePoint;
+    if (!cp) throw new StepError("There is no restore point to go back to.");
+    const blocker = this.restorePointBlocker();
+    if (blocker) throw new StepError(`Cannot go back to the restore point: ${blocker}.`);
+    const rid = "rollback";
+    this.info(`↩ Undoing what changed after "${cp.label}": ${reason}`, rid);
+    for (const [file, original] of Object.entries(this.state.originals)) {
+      const want = file in cp.files ? cp.files[file]! : original;
+      if (want === null) continue;
+      const cur = (await this.d.host.exists(file)) ? await this.d.host.readFile(file) : null;
+      if (cur !== want) {
+        await this.d.host.writeFile(file, want);
+        this.info(`Restored ${file} to how it was at the restore point.`, rid);
+      }
+    }
+    const services: string[] = [];
+    for (const svc of this.state.recreated) {
+      const t = this.d.stack.find((c) => c.service === svc);
+      if (!t) continue;
+      const at = cp.images[svc];
+      const info = await this.inspect(await this.containerFor(t));
+      if (!cp.recreated.includes(svc) || !at || info?.Image !== at.id) services.push(svc);
+    }
+    for (const name of this.state.dataTouchedSince ?? []) {
+      const t = this.d.stack.find((c) => c.name === name);
+      if (!t) continue;
+      for (const b of this.backupsForRestorePoint(cp, name)) {
+        const short = shortVolumeName(b.volume!, t.project);
+        if (this.state.swappedVolumes.includes(short) && !cp.swappedVolumes.includes(short)) {
+          this.info(`Volume ${b.volume} was never modified (the new version used a new volume); keeping it.`, rid);
+          continue;
+        }
+        if (t.service) await this.sh([...(await this.composeCmd()), "stop", t.service], rid);
+        await this.restoreVolume(t, b, rid);
+        this.info(`Restored ${b.volume} from ${basename(b.file)}`, rid);
+        if (t.service && !services.includes(t.service)) services.push(t.service);
+      }
+    }
+    const want = (svc: string) => (cp.recreated.includes(svc) && cp.images[svc]) || this.state.previousImages?.[svc];
+    for (const svc of services) {
+      const prev = want(svc);
+      if (prev) await this.must(["docker", "tag", prev.id, prev.ref], rid, `Re-tag ${svc} image`);
+    }
+    if (services.length) {
+      await this.must([...(await this.composeCmd()), "up", "-d", "--no-deps", ...services], rid, "Recreate services from the restore point");
+      for (const svc of services) {
+        const t = this.d.stack.find((c) => c.service === svc);
+        if (!t) continue;
+        await this.waitHealthy(t, Math.max(60, this.d.plan.healthCheck.timeoutSec), rid);
+        const prev = want(svc);
+        const info = await this.inspect(await this.containerFor(t));
+        if (prev && info?.Image !== prev.id && info?.Config?.Image === prev.ref)
+          throw new StepError(`${svc} runs ${String(info?.Image).slice(7, 19)}, expected ${prev.id.slice(7, 19)} from the restore point`);
+        if (prev && info?.Image === prev.id) this.info(`${svc} is back on ${prev.ref} (${prev.id.slice(7, 19)}).`, rid);
+      }
+    }
+    // The run now stands exactly at the restore point; a later full rollback still goes back to the start.
+    this.state.recreated = [...cp.recreated];
+    this.state.dataTouched = [...cp.dataTouched];
+    this.state.swappedVolumes = [...cp.swappedVolumes];
+    this.state.dataTouchedSince = [];
+    this.state.dirty = false;
+    this.state.rollbackAvailable = cp.recreated.length > 0;
+    this.d.saveState(this.state);
+    this.info(`Back at the restore point after "${cp.label}". Everything up to there is kept.`, rid);
+    return cp;
   }
 
   // ---------- rollback ----------

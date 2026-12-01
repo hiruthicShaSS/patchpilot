@@ -35,8 +35,8 @@ function RunCost({ usage, planId }: { usage: { plan: UsageSummary; run: UsageSum
   );
 }
 
-const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn" } as const;
-const RUN_LABEL = { running: "Running", paused: "Needs your decision", rolling_back: "Rolling back", succeeded: "Succeeded", failed: "Failed", rolled_back: "Rolled back" } as const;
+const RUN_TONE = { running: "accent", paused: "warn", rolling_back: "warn", succeeded: "ok", failed: "bad", rolled_back: "warn", partial: "warn" } as const;
+const RUN_LABEL = { running: "Running", paused: "Needs your decision", rolling_back: "Rolling back", succeeded: "Succeeded", failed: "Failed", rolled_back: "Rolled back", partial: "Partly upgraded" } as const;
 
 export function RunPage() {
   const id = Number(useParams().id);
@@ -128,6 +128,9 @@ export function RunPage() {
       {run.status === "rolled_back" && (
         <div className="flex items-start gap-3 rounded-xl border border-warn/40 bg-warn/5 px-4 py-3 text-sm"><Undo2 className="mt-0.5 size-5 shrink-0 text-warn" /><div><p className="font-medium">The previous version was restored.</p>{run.error && <p className="mt-1 text-muted">Reason: {run.error}</p>}</div></div>
       )}
+      {run.status === "partial" && (
+        <div className="flex items-start gap-3 rounded-xl border border-warn/40 bg-warn/5 px-4 py-3 text-sm"><Undo2 className="mt-0.5 size-5 shrink-0 text-warn" /><div><p className="font-medium">Partly upgraded: the finished part was kept, the rest was undone.</p>{run.error && <p className="mt-1 text-muted">{run.error}</p>}</div></div>
+      )}
       {run.status === "paused" && run.failure && (
         <PausedPanel runId={run.id} failure={run.failure}
           stepTitle={run.steps.find((s) => s.id === run.failure!.stepId)?.title ?? "Final health check"}
@@ -142,7 +145,7 @@ export function RunPage() {
       {run.aiUsage && <RunCost usage={run.aiUsage} planId={run.planId} />}
 
       <div className="h-1.5 overflow-hidden rounded-full bg-panel-2">
-        <div className={cx("h-full transition-all", run.status === "failed" ? "bg-bad" : run.status === "rolled_back" ? "bg-warn" : "bg-accent")} style={{ width: `${run.status === "succeeded" ? 100 : pct}%` }} />
+        <div className={cx("h-full transition-all", run.status === "failed" ? "bg-bad" : run.status === "rolled_back" || run.status === "partial" ? "bg-warn" : "bg-accent")} style={{ width: `${run.status === "succeeded" ? 100 : pct}%` }} />
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
