@@ -295,3 +295,49 @@ describe("Restore points", () => {
     await expect(t.ex.rollbackToCheckpoint("x")).rejects.toThrow(/Cannot go back/);
   });
 });
+
+import { compareFingerprints, parseFingerprint } from "../src/server/exec/executor.js";
+
+describe("Data checks after a database restore", () => {
+  it("parses psql and mysql fingerprint output", () => {
+    expect(parseFingerprint("postgres.#indexes|0\napp.public.t1|42\napp.s2.t2|2\n")).toEqual({ "postgres.#indexes": 0, "app.public.t1": 42, "app.s2.t2": 2 });
+    expect(parseFingerprint("shop.orders\t3\n\nnoise line\n")).toEqual({ "shop.orders": 3 });
+  });
+
+  it("reports missing tables and changed row counts; fewer indexes only as a note", () => {
+    const before = { "app.public.t1": 42, "app.public.t2": 5, "app.#indexes": 3 };
+    expect(compareFingerprints(before, { "app.public.t1": 42, "app.public.t2": 5, "app.#indexes": 3 })).toEqual({ lost: [], notes: [] });
+    const r = compareFingerprints(before, { "app.public.t1": 41, "app.#indexes": 2, "app.public.extra": 1 });
+    expect(r.lost).toEqual(["app.public.t1 has 41 rows instead of 42", "app.public.t2 is missing"]);
+    expect(r.notes).toEqual(["app: 3 indexes before, 2 after"]);
+  });
+
+  it("fails the restore step when the restored data does not match the dump", async () => {
+    const t = setup(db, [
+      s({ id: "d", type: "backup", container: "demo-db-1", backupKind: "postgres" }),
+      s({ id: "r", type: "restore", container: "demo-db-1", backupStepId: "d" }),
+    ]);
+    let restored = false;
+    const orig = t.host.run.bind(t.host);
+    t.host.run = async (argv: string[], o?: RunOptions) => {
+      const cmd = argv.join(" ");
+      if (cmd.includes("pg_stat_user_tables")) return { code: 0, stdout: restored ? "app.public.t1|41\napp.#indexes|1\n" : "app.public.t1|42\napp.#indexes|1\n", stderr: "" };
+      if (cmd.includes("psql -q")) restored = true;
+      return orig(argv, o);
+    };
+    await expect(t.ex.run()).rejects.toThrow(/does not match the dump: app\.public\.t1 has 41 rows instead of 42/);
+    expect(t.ex.state.backups[0]!.fingerprint).toEqual({ "app.public.t1": 42, "app.#indexes": 1 });
+  });
+
+  it("passes and says so when every table is back", async () => {
+    const t = setup(db, [
+      s({ id: "d", type: "backup", container: "demo-db-1", backupKind: "postgres" }),
+      s({ id: "r", type: "restore", container: "demo-db-1", backupStepId: "d" }),
+    ]);
+    const orig = t.host.run.bind(t.host);
+    t.host.run = async (argv: string[], o?: RunOptions) =>
+      argv.join(" ").includes("pg_stat_user_tables") ? { code: 0, stdout: "app.public.t1|42\napp.public.t2|1000\n", stderr: "" } : orig(argv, o);
+    await t.ex.run();
+    expect(t.logs.some((l) => /Data check passed: all 2 tables and 1,042 rows are back/.test(l.line))).toBe(true);
+  });
+});

@@ -21,6 +21,48 @@ export interface BackupArtifact {
   volume?: string;
   file: string;
   bytes: number;
+  /** Row count per table (and "#indexes" per database) when the dump was taken; checked after a restore. */
+  fingerprint?: Record<string, number>;
+}
+
+/**
+ * Prints `<db>.<schema>.<table>|<rows>` for every user table, plus `<db>.#indexes|<n>`, for every
+ * database. Run inside the database container (uses its own client and credentials).
+ */
+export const PG_FINGERPRINT = `U="\${POSTGRES_USER:-postgres}"
+for d in $(psql -U "$U" -d postgres -Atc "select datname from pg_database where not datistemplate"); do
+psql -U "$U" -d "$d" -At -F '|' <<'SQL'
+select format('select %L, count(*) from %I.%I', current_database()||'.'||schemaname||'.'||relname, schemaname, relname) from pg_stat_user_tables \\gexec
+select current_database()||'.#indexes', count(*) from pg_indexes where schemaname not in ('pg_catalog','information_schema');
+SQL
+done`;
+export const MYSQL_FINGERPRINT = `C=mysql; command -v mariadb >/dev/null 2>&1 && C=mariadb; P="\${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"
+$C -uroot \${P:+-p"$P"} -N -B -e "select concat('select ', quote(concat(table_schema,'.',table_name)), ', count(*) from ', char(96), table_schema, char(96), '.', char(96), table_name, char(96), ';') from information_schema.tables where table_type='BASE TABLE' and table_schema not in ('mysql','information_schema','performance_schema','sys')" | $C -uroot \${P:+-p"$P"} -N -B`;
+
+/** Parse fingerprint output (`name|rows` or `name<TAB>rows` lines). */
+export function parseFingerprint(out: string): Record<string, number> {
+  const fp: Record<string, number> = {};
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^(.+?)[|\t](\d+)\s*$/.exec(line.trim());
+    if (m) fp[m[1]!] = Number(m[2]);
+  }
+  return fp;
+}
+
+/** Differences that mean data was lost: tables missing or with a different row count. Index counts only warn. */
+export function compareFingerprints(before: Record<string, number>, after: Record<string, number>): { lost: string[]; notes: string[] } {
+  const lost: string[] = [];
+  const notes: string[] = [];
+  for (const [k, n] of Object.entries(before)) {
+    const m = after[k];
+    if (k.endsWith(".#indexes")) {
+      if (m !== undefined && m < n) notes.push(`${k.replace(".#indexes", "")}: ${n} indexes before, ${m} after`);
+      continue;
+    }
+    if (m === undefined) lost.push(`${k} is missing`);
+    else if (m !== n) lost.push(`${k} has ${m} rows instead of ${n}`);
+  }
+  return { lost, notes };
 }
 
 /**
@@ -356,6 +398,7 @@ export class Executor {
     const name = await this.containerFor(t);
     const kind = s.backupKind ?? "volume";
     let file: string;
+    const fingerprint = kind === "postgres" || kind === "mysql" ? await this.fingerprint(name, kind, s.id) : undefined;
     if (kind === "postgres") {
       file = await this.backupFile(s.id, name, "sql");
       await this.must(["docker", "exec", name, "sh", "-c", 'pg_dumpall -U "${POSTGRES_USER:-postgres}" --clean --if-exists'], s.id, "pg_dumpall", { stdoutFile: file, timeoutMs: 3600_000 });
@@ -388,8 +431,21 @@ export class Executor {
     }
     const bytes = await this.d.host.fileSize(file);
     if (bytes <= 0) throw new StepError(`Backup ${basename(file)} is empty`);
-    this.state.backups.push({ stepId: s.id, kind, container: name, volume: s.volume, file, bytes });
+    this.state.backups.push({ stepId: s.id, kind, container: name, volume: s.volume, file, bytes, fingerprint });
     this.info(`Saved ${basename(file)} (${(bytes / 1024 / 1024).toFixed(2)} MB)`, s.id);
+  }
+
+  /** Row counts of every table, to prove later that a restore brought all the data back. Best effort. */
+  private async fingerprint(container: string, kind: "postgres" | "mysql", stepId: string): Promise<Record<string, number> | undefined> {
+    const r = await this.d.host.run(["docker", "exec", container, "sh", "-c", kind === "postgres" ? PG_FINGERPRINT : MYSQL_FINGERPRINT], { timeoutMs: 1800_000, mask: this.secretValues() });
+    const fp = parseFingerprint(r.stdout);
+    const tables = Object.keys(fp).filter((k) => !k.endsWith(".#indexes")).length;
+    if (r.code !== 0 || !Object.keys(fp).length) {
+      this.info(`Could not count the rows in ${container} before the dump (${r.stderr.trim().split("\n").pop() ?? `exit ${r.code}`}); the restore will not be checked table by table.`, stepId);
+      return undefined;
+    }
+    this.info(`Counted the rows of ${tables} table${tables === 1 ? "" : "s"} in ${container}, to check the data after any restore.`, stepId);
+    return fp;
   }
 
   /** Tar a volume through a throwaway helper container. Stateful containers are stopped briefly for a consistent copy. */
@@ -548,6 +604,16 @@ export class Executor {
       await this.restoreVolume(t, b, s.id);
     } else throw new StepError(`Cannot restore a ${b.kind} backup in place; use the volume backup.`);
     this.touched(t, true);
+    if (b.fingerprint && (b.kind === "postgres" || b.kind === "mysql")) {
+      const after = parseFingerprint((await this.d.host.run(["docker", "exec", name, "sh", "-c", b.kind === "postgres" ? PG_FINGERPRINT : MYSQL_FINGERPRINT],
+        { timeoutMs: 1800_000, mask: this.secretValues() })).stdout);
+      const { lost, notes } = compareFingerprints(b.fingerprint, after);
+      for (const n of notes) this.info(`Note: ${n}.`, s.id);
+      if (lost.length) throw new StepError(`The restored data does not match the dump: ${lost.slice(0, 6).join("; ")}${lost.length > 6 ? ` and ${lost.length - 6} more` : ""}.`);
+      const tables = Object.keys(b.fingerprint).filter((k) => !k.endsWith(".#indexes")).length;
+      const rows = Object.entries(b.fingerprint).filter(([k]) => !k.endsWith(".#indexes")).reduce((n, [, v]) => n + v, 0);
+      this.info(`Data check passed: all ${tables} tables and ${rows.toLocaleString("en")} rows are back.`, s.id);
+    }
   }
 
   /** Replace a volume's contents with an archive. Takes a safety archive of the current contents first. */
