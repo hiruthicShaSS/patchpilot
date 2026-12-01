@@ -1,0 +1,38 @@
+# Throwaway stack for the feature end-to-end test (e2e/features.ts). Safe to destroy:
+#   docker compose -f e2e/stacks/feat/docker-compose.yml down -v
+name: pp-feat
+services:
+  db:
+    image: postgres:16.2-alpine
+    environment:
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d app" ]
+      interval: 3s
+      retries: 20
+    labels:
+      patchpilot.auto: patch
+
+  # Pinned health check: ANY new Redis version fails it, to exercise rollbacks.
+  cache:
+    image: redis:7.2.4-alpine
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-server --version | grep -q 'v=7.2.4'" ]
+      interval: 3s
+      retries: 3
+    labels:
+      patchpilot.auto: patch
+
+  web:
+    image: traefik/whoami:v1.10.0
+    labels:
+      patchpilot.auto: patch
+
+volumes:
+  pgdata:
+  redisdata:
