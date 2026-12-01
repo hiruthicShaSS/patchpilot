@@ -21,8 +21,8 @@ export function Logo({ small }: { small?: boolean }) {
           <linearGradient id="pp-logo-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#6C6CF0" /><stop offset="1" stopColor="#4B3FD1" /></linearGradient>
         </defs>
         <rect width="64" height="64" rx="15" fill="url(#pp-logo-g)" />
-        <path d="M21 47.5v-31h11.5a10.5 10.5 0 0 1 0 21H28" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-        <path d="M30 42.5l7.5 7.5 13-15" stroke="#3CCF8E" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <path d="M17 49v-33h10.5a9 9 0 0 1 0 18H17" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <path d="M26.5 41l6.5 7.5 15-19" stroke="#3CCF8E" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
       </svg>
       {!small && <span className="text-[15px] font-semibold tracking-tight">Patch<span className="text-accent">Pilot</span></span>}
     </div>
