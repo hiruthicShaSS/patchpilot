@@ -8,7 +8,7 @@
 #   PATCHPILOT_STACKS_DIR=/home/me/services
 services:
   patchpilot:
-    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    image: ${PATCHPILOT_IMAGE:-ghcr.io/hiruthicshass/patchpilot}:${PATCHPILOT_TAG:-latest}
     container_name: ${PATCHPILOT_CONTAINER:-patchpilot}
     restart: unless-stopped
     ports:
@@ -31,7 +31,7 @@ services:
 
   # Agent for this machine. Starts only with `--profile agent` (deploy.py --agent).
   patchpilot-agent:
-    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    image: ${PATCHPILOT_IMAGE:-ghcr.io/hiruthicshass/patchpilot}:${PATCHPILOT_TAG:-latest}
     container_name: ${PATCHPILOT_CONTAINER:-patchpilot}-agent
     command: agent
     restart: unless-stopped

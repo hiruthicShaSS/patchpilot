@@ -2,7 +2,7 @@
 # values come from .env next to it (written once, then the server's copy is the source of truth).
 services:
   patchpilot:
-    image: patchpilot:${PATCHPILOT_TAG:-latest}
+    image: ${PATCHPILOT_IMAGE:-ghcr.io/hiruthicshass/patchpilot}:${PATCHPILOT_TAG:-latest}
     container_name: patchpilot
     restart: unless-stopped
     ports:

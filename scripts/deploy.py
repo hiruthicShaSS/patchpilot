@@ -9,6 +9,8 @@ server has (docker compose or docker-compose).
   python scripts/deploy.py user@host --dir '~/services/patchpilot' --port 1055 \
       --public-url https://patchpilot.example.com --stacks /home/user/services [--agent] [--exclude 'vaultwarden*']
 
+Add --from-registry [TAG] to run the published ghcr.io image (pulled on the server) instead of building one.
+
 Options --port/--public-url/--stacks/--exclude only seed a NEW .env; use --set KEY=VALUE to change an existing one.
 """
 import argparse
@@ -47,10 +49,14 @@ def main():
     ap.add_argument("--agent", action="store_true", help="also start the agent service (needs PATCHPILOT_AGENT_TOKEN in .env)")
     ap.add_argument("--set", action="append", default=[], help="KEY=VALUE to upsert into the remote .env")
     ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--from-registry", nargs="?", const="latest", metavar="TAG",
+                    help="use the published image (ghcr.io/hiruthicshass/patchpilot:TAG, default latest) instead of building one")
     args = ap.parse_args()
 
     tag = time.strftime("%Y%m%d-%H%M%S")
     image = f"patchpilot:{tag}"
+    if args.from_registry:
+        args.skip_build = True
     if not args.skip_build:
         run(["docker", "build", "-t", image, "-t", "patchpilot:latest", ROOT])
         print("Streaming image to", args.target, flush=True)
@@ -88,10 +94,17 @@ def main():
         k, _, v = kv.partition("=")
         script = f"cd {d} && touch .env && (grep -v '^{k}=' .env > .env.tmp || true) && printf '%s=%s\\n' {shlex.quote(k)} {shlex.quote(v)} >> .env.tmp && mv .env.tmp .env && chmod 600 .env"
         ssh(args.target, script)
-    ssh(args.target, f"cd {d} && sed -i 's/^PATCHPILOT_TAG=.*//' .env && echo PATCHPILOT_TAG={tag} >> .env" if not args.skip_build else "true")
+    def set_image(repo, t):
+        ssh(args.target, f"cd {d} && sed -i '/^PATCHPILOT_TAG=/d; /^PATCHPILOT_IMAGE=/d' .env && printf 'PATCHPILOT_IMAGE=%s\\nPATCHPILOT_TAG=%s\\n' {shlex.quote(repo)} {shlex.quote(t)} >> .env")
+    if args.from_registry:
+        set_image("ghcr.io/hiruthicshass/patchpilot", args.from_registry)
+    elif not args.skip_build:
+        set_image("patchpilot", tag)
 
     compose = "docker compose" if ssh(args.target, "docker compose version >/dev/null 2>&1 && echo v2 || echo v1", capture=True).strip() == "v2" else "docker-compose"
     profile = "--profile agent " if args.agent else ""
+    if args.from_registry:
+        ssh(args.target, f"cd {d} && {compose} {profile}pull")
     ssh(args.target, f"cd {d} && {compose} {profile}up -d")
     ssh(args.target, f"cd {d} && {compose} ps")
 
