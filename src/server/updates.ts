@@ -74,13 +74,15 @@ export class UpdateChecker {
         target = c.tag;
       } else if (candidates.patch) [kind, target] = ["patch", candidates.patch];
       else if (candidates.minor) [kind, target] = ["minor", candidates.minor];
-      else if (candidates.major) [kind, target] = ["major", candidates.major];
+      // A newer MAJOR alone is not a pending update: the user chose this version line (e.g. 16-alpine),
+      // and moving to a new major is a deliberate decision. It's offered, not flagged.
 
       return {
         ...base,
         status: kind ? "update" : "up_to_date",
         kind,
         targetTag: target,
+        majorAvailable: candidates.major,
         candidates,
         localDigest: local,
         remoteDigest: remote,

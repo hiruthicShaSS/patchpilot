@@ -106,3 +106,16 @@ describe("UpdateChecker failure handling", () => {
     expect(calls).toBe(3); // retried
   });
 });
+
+describe("major versions are offered, not flagged", () => {
+  it("a floating tag on its latest build is up to date even when a newer major exists", async () => {
+    const reg = fakeRegistry({ tags: [["15", "16", "17"]], digest: "sha256:old" });
+    const u = await new UpdateChecker(new RegistryClient(reg.fetchImpl)).check(container());
+    expect(u).toMatchObject({ status: "up_to_date", kind: null, majorAvailable: "17" });
+  });
+  it("a pinned tag with only a newer major is up to date with the major offered", async () => {
+    const reg = fakeRegistry({ tags: [["16.1.0", "17.0.0"]], digest: "sha256:x" });
+    const u = await new UpdateChecker(new RegistryClient(reg.fetchImpl)).check(container({ image: "postgres:16.1.0", tag: "16.1.0" }));
+    expect(u).toMatchObject({ status: "up_to_date", majorAvailable: "17.0.0" });
+  });
+});

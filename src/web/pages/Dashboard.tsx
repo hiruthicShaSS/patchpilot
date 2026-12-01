@@ -21,7 +21,13 @@ const KIND_TONE = { digest: "info", patch: "ok", minor: "warn", major: "bad" } a
 
 function UpdateCell({ c }: { c: ScanContainer }) {
   const u = c.update;
-  if (u.status === "up_to_date") return <span className="text-sm text-muted">Up to date</span>;
+  if (u.status === "up_to_date")
+    return (
+      <span className="text-sm text-muted">
+        Up to date
+        {u.majorAvailable && <span className="ml-2 text-xs" title="A newer major version exists. Open Versions to plan it when you're ready.">· major <code className="font-mono">{u.majorAvailable}</code> available</span>}
+      </span>
+    );
   if (u.status === "untracked") return <span className="text-sm text-muted" title={u.note}>{u.note ?? "Untracked"}</span>;
   if (u.status === "error") return <span className="text-sm text-bad" title={u.error}>Check failed</span>;
   return (

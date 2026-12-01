@@ -54,6 +54,8 @@ export interface UpdateInfo {
   /** The recommended target tag (same tag for digest updates). */
   targetTag?: string;
   candidates: Partial<Record<"patch" | "minor" | "major", string>>;
+  /** A newer major version exists (offered via Versions, not counted as an update). */
+  majorAvailable?: string;
   localDigest?: string;
   remoteDigest?: string;
   floating: boolean;
