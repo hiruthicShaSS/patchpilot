@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
 # ---- build ----
-FROM node:24-alpine AS build
+# Build once on the runner's platform: the output is plain JS (no native modules), so it is
+# identical for every target architecture.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -19,6 +21,7 @@ FROM node:24-alpine
 LABEL org.opencontainers.image.title="PatchPilot" \
       org.opencontainers.image.description="Finds outdated Docker containers, plans safe upgrades with Gemini, and runs them with backups and automatic rollback." \
       org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/hiruthicShaSS/patchpilot" \
       patchpilot.ignore="true"
 RUN apk add --no-cache tini openssh-client ca-certificates tar
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker

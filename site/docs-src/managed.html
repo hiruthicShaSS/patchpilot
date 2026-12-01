@@ -10,12 +10,12 @@
   -e PATCHPILOT_URL=https://patchpilot.example.com \
   -e PATCHPILOT_AGENT_TOKEN=ppa_… \
   -e PATCHPILOT_AGENT_NAME=homelab \
-  patchpilot:latest agent</code></pre>
+  ghcr.io/hiruthicshass/patchpilot:latest agent</code></pre>
 <div class="callout warn"><strong>Mount your compose folders at the same path.</strong> Compose records each project's folder on the host (for example <code>/home/me/services/immich</code>). Mount that parent folder at the identical path inside the agent (<code>-v /home/me/services:/home/me/services</code>) so the agent can read and edit the compose files and relative bind mounts keep working.</div>
 <p>Or as a compose service:</p>
 <pre><code>services:
   patchpilot-agent:
-    image: patchpilot:latest
+    image: ghcr.io/hiruthicshass/patchpilot:latest
     command: agent
     restart: unless-stopped
     labels: { patchpilot.ignore: "true" }

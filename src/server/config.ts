@@ -21,7 +21,7 @@ export const config = {
   /** Public URL agents connect to (shown in install commands). */
   publicUrl: (process.env.PATCHPILOT_PUBLIC_URL ?? "").replace(/\/+$/, ""),
   /** Image name shown in agent install commands. */
-  agentImage: process.env.PATCHPILOT_AGENT_IMAGE ?? "patchpilot:latest",
+  agentImage: process.env.PATCHPILOT_AGENT_IMAGE ?? "ghcr.io/hiruthicshass/patchpilot:latest",
 };
 
 fs.mkdirSync(config.dataDir, { recursive: true });

@@ -8,3 +8,4 @@ e2e/stacks/**/*.bak
 backups/
 site/docs/
 e2e/.local-admin.json
+brand/video/

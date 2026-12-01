@@ -17,9 +17,10 @@
 </ol>
 
 <h2>Self-hosted in three steps</h2>
-<pre><code>git clone &lt;repo&gt; patchpilot &amp;&amp; cd patchpilot
-export PATCHPILOT_STACKS_DIR=/home/me/services   # where your compose projects live
-docker compose up -d                            # or: docker-compose up -d</code></pre>
+<pre><code>mkdir patchpilot &amp;&amp; cd patchpilot
+curl -fsSLO https://raw.githubusercontent.com/hiruthicShaSS/patchpilot/main/docker-compose.yml
+echo "PATCHPILOT_STACKS_DIR=/home/me/services" &gt; .env   # where your compose projects live
+docker compose up -d                                    # or: docker-compose up -d</code></pre>
 <p>Open <code>http://localhost:8787</code>, create your admin account on the first screen, and add your Gemini key in Settings. The first scan runs on its own. Full guide: <a href="/docs/self-hosting.html">Self-hosting</a>.</p>
 
 <h2>What a run looks like</h2>

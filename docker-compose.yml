@@ -4,8 +4,9 @@
 # open http://localhost:8787, create the admin account, and paste your Gemini key in Settings.
 services:
   patchpilot:
-    build: .
-    image: patchpilot:latest
+    image: ghcr.io/hiruthicshass/patchpilot:latest
+    # To build from source instead: comment the line above and uncomment the next one.
+    # build: .
     container_name: patchpilot
     restart: unless-stopped
     ports:

@@ -1,6 +1,24 @@
-# PatchPilot
+<p align="center">
+  <img src="brand/patchpilot-logo-light.svg#gh-light-mode-only" alt="PatchPilot" height="64">
+  <img src="brand/patchpilot-logo-dark.svg#gh-dark-mode-only" alt="PatchPilot" height="64">
+</p>
 
-**Finds outdated Docker containers, reads their release notes, plans a safe upgrade for *your* setup with Gemini, and then runs it: backups first, live logs, automatic rollback.**
+<p align="center"><strong>Update your Docker containers without the fear.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/hiruthicShaSS/patchpilot/actions/workflows/docker.yml"><img src="https://github.com/hiruthicShaSS/patchpilot/actions/workflows/docker.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/hiruthicShaSS/patchpilot/pkgs/container/patchpilot"><img src="https://img.shields.io/badge/image-ghcr.io%2Fhiruthicshass%2Fpatchpilot-5B5BD6?logo=docker&logoColor=white" alt="Image"></a>
+  <img src="https://img.shields.io/badge/arch-amd64%20%7C%20arm64-3CCF8E" alt="amd64 | arm64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
+</p>
+
+**PatchPilot finds outdated Docker containers, reads their release notes, plans a safe upgrade for *your* setup with Gemini, and then runs it: backups first, live logs, automatic rollback. If a step fails, it stops, works out why, and asks you what to do.**
+
+Once a home server has dozens of containers, updating them one by one takes forever, and blind auto-updaters break things. PatchPilot sits in between: you approve every plan, it does the careful work.
+
+| Dashboard | Plan | Run |
+| --- | --- | --- |
+| ![Dashboard: 68 containers, updates and upgrades kept apart](docs/screenshots/dashboard.png) | ![Plan: summary, breaking changes, sources and steps](docs/screenshots/plan.png) | ![Run: what changed, AI cost, steps and live logs](docs/screenshots/run.png) |
 
 Tools like Diun, What's Up Docker, dockcheck and Renovate tell you *that* an update exists. PatchPilot also works out *how* to apply it to your compose stack without losing data:
 
@@ -26,10 +44,13 @@ Website and docs live in `site/` (served at `/` and `/docs/`); the app is at `/a
 
 ## Quick start
 
+You need Docker with Compose and a free [Gemini API key](https://aistudio.google.com/apikey). The image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi 4/5 included).
+
 ```bash
-git clone <this repo> patchpilot && cd patchpilot
-export PATCHPILOT_STACKS_DIR=/home/me/services   # the folder that holds your compose projects
-docker compose up -d                            # or: docker-compose up -d
+mkdir patchpilot && cd patchpilot
+curl -fsSLO https://raw.githubusercontent.com/hiruthicShaSS/patchpilot/main/docker-compose.yml
+echo "PATCHPILOT_STACKS_DIR=/home/me/services" > .env   # the folder that holds your compose projects
+docker compose up -d                                    # or: docker-compose up -d
 ```
 
 Open <http://localhost:8787>. The first screen creates your admin account (email and password; there are no passwords in env files). Then go to **Settings**, paste a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) and click **Test key**. The first scan runs on startup; after that use **Scan now** or the schedule (12 hours by default).
@@ -123,16 +144,23 @@ docker run -d --name patchpilot-agent --restart unless-stopped \
   -v /var/backups/patchpilot:/backups \
   -e PATCHPILOT_URL=https://patchpilot.example.com \
   -e PATCHPILOT_AGENT_TOKEN=ppa_… \
-  patchpilot:latest agent
+  ghcr.io/hiruthicshass/patchpilot:latest agent
 ```
 
 The agent connects out and enforces its own allow-list, whatever the server asks: `docker`/`docker compose` only, no prune/volume removal/`down -v`/`rm`, helper containers only from its own image with volume mounts only, file access only to compose, `.env` and backup files (optionally limited with `PATCHPILOT_AGENT_ROOTS`), and backups only into its own backup directory. `PATCHPILOT_AGENT_READONLY=true` limits it to discovery. Self-hosted instances can use agents (and SSH hosts) too, to manage several machines from one UI.
 
 `scripts/deploy.py user@host --port … --public-url … --stacks …` builds the image locally, streams it to a server, and starts `deploy/docker-compose.managed.yml` there (add `--agent` once `PATCHPILOT_AGENT_TOKEN` is in the server's `.env`).
 
+## Images and releases
+
+Every push to `main` runs the tests and publishes `ghcr.io/hiruthicshass/patchpilot:latest` (plus a `sha-<commit>` tag) for amd64 and arm64 through GitHub Actions ([`.github/workflows/docker.yml`](.github/workflows/docker.yml)). Tagging a release `vX.Y.Z` also publishes `X.Y.Z` and `X.Y`. Pin one of those in production instead of `latest`, and let PatchPilot tell you when a new one is out.
+
+To build the image yourself: `docker build -t patchpilot .`, or uncomment `build: .` in `docker-compose.yml`.
+
 ## Development
 
 ```bash
+git clone https://github.com/hiruthicShaSS/patchpilot && cd patchpilot
 npm install
 cp .env.example .env
 npm run dev          # API on :8787 (tsx watch) + Vite on :5173
@@ -174,6 +202,10 @@ src/web/                  React UI
 - Release-note quality limits plan quality. When PatchPilot finds no notes, it says so and raises the risk rather than guessing.
 - Redis and Mongo restores go through their volume archive. Postgres and MySQL can also be restored from their logical dump.
 
+## Contributing
+
+Issues and pull requests are welcome. Please run `npm run typecheck && npm test` before opening a PR; CI runs the same checks. For anything that touches planning or execution, add a test next to the existing ones in `test/` (the guards and the executor are covered with Docker mocked).
+
 ## License
 
-MIT
+[MIT](LICENSE)

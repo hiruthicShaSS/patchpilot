@@ -1,7 +1,7 @@
 /**
  * Admin CLI for operators (run inside the server container):
  *   docker exec patchpilot node dist/server/cli.js accounts
- *   docker exec patchpilot node dist/server/cli.js add-agent --name maadu [--email you@example.com]
+ *   docker exec patchpilot node dist/server/cli.js add-agent --name homeserver [--email you@example.com]
  * add-agent prints ONLY the new token on stdout, so it can be piped straight into a .env file.
  */
 import { createHost, findAccountByEmail, listHosts, db } from "./db.js";
